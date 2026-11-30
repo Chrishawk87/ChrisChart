@@ -7966,6 +7966,66 @@ def create_app() -> FastAPI:
             return {"feed_ms": None, "since_ms": None, "n": 0,
                     "why": f"{type(exc).__name__}"}
 
+    def _intent_now(rt_, interval: str = "15m",
+                    limit: int = 200) -> dict:
+        """Chris's CORE intent line, off the candles he trades.
+
+        His Pine, from an indicator he ran on TradingView: an
+        8-period EMA of bar-to-bar close changes, doubled and
+        added to the close, drawn green when that line is above
+        its own previous value and red when below. Chris: "if the
+        line is green the that is considered up is its red then
+        its considered down ... this is one of the most accurate
+        indicators that i have ever created".
+
+        THE MATH IS IN `intentline`, DELIBERATELY. Pine's `ta.ema`
+        seeds on a simple average rather than on its first value,
+        and getting that wrong produces a line that is close
+        enough to look right and is not his indicator. The module
+        says why at length; this function only finds the closes.
+
+        THE FORMING CANDLE IS INCLUDED, which is what TradingView
+        draws: the line moves with the bar in progress rather than
+        stepping once every fifteen minutes.
+
+        NO READING IS A WORD, NOT A GUESS. The line is `na` in
+        Pine until it has enough bars behind it, and that comes
+        back here as no direction with the count still needed.
+        """
+        from . import intentline as _il
+
+        def _blank(why: str) -> dict:
+            out = dict(_il.read([]))
+            out.update({"interval": str(interval),
+                        "length": int(_il.LENGTH),
+                        "mult": float(_il.MULT), "why": why})
+            return out
+
+        try:
+            svc = getattr(rt_, "ofi", None)
+            tape = getattr(svc, "tape", None) if svc else None
+            if tape is None:
+                return _blank("no tape is running")
+            rows = list(tape.history(interval, limit=int(limit)) or ())
+            closes = []
+            for r in rows:
+                try:
+                    c = float(getattr(r, "close", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                # A ZERO CLOSE IS A HOLE, NOT A PRICE. Passing one
+                # through makes a delta the size of the whole
+                # market and the EMA carries it for dozens of bars.
+                if c > 0:
+                    closes.append(c)
+            out = dict(_il.read(closes))
+            out.update({"interval": str(interval),
+                        "length": int(_il.LENGTH),
+                        "mult": float(_il.MULT)})
+            return out
+        except Exception as exc:                        # noqa: BLE001
+            return _blank(f"{type(exc).__name__}")
+
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
                     bounce: float | None = None,
                     held_s: float | None = None,
@@ -8093,6 +8153,11 @@ def create_app() -> FastAPI:
         # `_tf_read` the dials use, so the number the rule votes
         # on and the candle the chart draws are one reading.
         _tf15_dir, _, _, _ = _tf_read(900)
+        # THE INTENT LINE, ON THE CANDLES HE TRADES. His choice
+        # when asked which series feeds it: "The 15m you trade" --
+        # the same candle that is already the fourth voter, so the
+        # two rows cannot be describing different bars.
+        _intent = _intent_now(rt_, "15m")
 
         def _strength(bar, raw, key):
             """How strong this filter's move is, as two numbers.
@@ -8185,6 +8250,16 @@ def create_app() -> FastAPI:
                             "left_s": None, "decides": bool(tf2_s)},
                     "held_s": None, "ready": False,
                     "min_hold_s": float(_fr.DWELL_S),
+                    # ONE SHAPE ON THIS PATH TOO. A key present
+                    # when a bar is building and missing when one
+                    # is not renders as nothing at all, and the
+                    # panel cannot tell that from a real blank --
+                    # which is the sentence at the top of this
+                    # function and the reason it exists.
+                    "two_row": {"side": "", "kind": "", "name": ""},
+                    "four": {"want": "", "name": "", "rows": [],
+                             "agreed": 0, "of": 4, "all_on": False},
+                    "intent": _intent,
                     "bar_ts": 0.0, "decides": True}
 
         svc = getattr(rt_, "ofi", None)
@@ -8454,6 +8529,15 @@ def create_app() -> FastAPI:
             pass
         return {**out, "pair": list(key), "label": label(*key),
                 "building": True, "why": "",
+                # HIS INTENT LINE, BESIDE THE TURNING ROW. Chris:
+                # "add it on the side of the turning to be read
+                # with the tick, ofi, candle and turning".
+                #
+                # SHOWN ONLY, his choice when asked -- the rule
+                # stays four-way while he watches this against
+                # live trades, which is how the turning row came
+                # in and the only way either of them earns a vote.
+                "intent": _intent,
                 "open": float(cur.open or 0.0),
                 "high": float(cur.high or 0.0),
                 "low": float(cur.low or 0.0),
@@ -18644,6 +18728,21 @@ function paintFusedGate(FG) {
        the panel calls it decoration is the worst version of this
        box, and it has been that twice. */
     + leg('turning', (FG.turning || {}).dir)
+    /* HIS OWN INDICATOR, BESIDE THE TURNING ROW. Chris: "add it
+       on the side of the turning to be read with the tick, ofi,
+       candle and turning ... this is one of the most accurate
+       indicators that i have ever created".
+
+       THE COLOUR, NOT THE LINE. He asked for the core intent
+       only: green is up, red is down. The line itself is not
+       drawn and its number is in the sentence below, where it can
+       be held against TradingView rather than read as a signal.
+
+       DRAWN UNCONDITIONALLY, like turning. A row that disappears
+       when it has nothing to say reads as one that is not there,
+       and then a trade it would have argued against looks like
+       the panel agreeing. */
+    + leg('intent', (FG.intent || {}).dir)
     + ((FG.tf && FG.tf.on)
         ? leg(esc(FG.tf.name || 'tf') + ' candle', FG.tf.dir)
         : '')
@@ -18809,6 +18908,31 @@ function paintFusedGate(FG) {
                 + 'settle and the agreement to hold 5s, this does '
                 + 'not</div>'
               : '')
+          + '</div>'
+        : '')
+    /* THE INTENT LINE'S OWN LINE. It says what it is measured
+       on and how far it moved, because the word on the row is a
+       sign and a sign with no size behind it cannot be told from
+       a stuck reading -- which is exactly how the first turning
+       row shipped broken and looked fine. */
+    + ((FG.intent && (FG.intent.dir || FG.intent.why))
+        ? '<div class="thin">intent line on the '
+          + esc((FG.intent.interval || '15m')) + ' &mdash; '
+          + (FG.intent.dir
+              ? '<b class="' + (FG.intent.dir === 'down'
+                  ? 'short' : 'long') + '">'
+                + esc(FG.intent.dir).toUpperCase() + '</b>'
+                + ' <span class="thin">moved '
+                + (Number(FG.intent.move || 0) > 0 ? '+' : '')
+                + Number(FG.intent.move || 0).toFixed(2)
+                + ' &middot; EMA ' + Number(FG.intent.length || 0)
+                + ' of the close change &times; '
+                + Number(FG.intent.mult || 0).toFixed(1) + '</span>'
+              : '<b style="color:var(--dim)">no direction</b> '
+                + '<span class="thin">' + esc(FG.intent.why || '')
+                + '</span>')
+          + ' &mdash; <b style="color:var(--dim)">shown only</b>, '
+          + 'the rule does not read it'
           + '</div>'
         : '')
     /* THE FOUR, AND WHICH ONE IS IN THE WAY.
