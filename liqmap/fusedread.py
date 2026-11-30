@@ -720,6 +720,37 @@ def two_row(ofi_dir: str, tick_dir: str) -> dict:
     return {"side": ofi_dir, "kind": kind, "name": f"{way} {kind}"}
 
 
+def room_to(level: float | None, px: float,
+            tick: float = TICK) -> float | None:
+    """How far price is from a level, in ticks. Signed.
+
+    THE LEVEL ALONE MEANS NOTHING. "Invalidated beyond 5,124.50"
+    is not actionable without knowing how far away that is, and
+    two ticks of room and fifty are not the same setup. This is
+    the number a trader acts on.
+
+    PURE AND SEPARATE so it can be tested by what it returns. The
+    first version of this check computed its distance inline in a
+    route nothing can execute under test, which is the same shape
+    that let a 15-minute candle ship as an hourly.
+    """
+    try:
+        lv = float(level)
+        p = float(px)
+        t = float(tick or TICK)
+    except (TypeError, ValueError):
+        return None
+    if not lv:
+        return None
+    # A TICK SIZE IS A CONSTANT, NOT A SETTING. A non-positive
+    # one is a programming error, and blanking the row for it
+    # would hide the mistake behind a state that looks like "no
+    # structure yet".
+    if t <= 0:
+        t = TICK
+    return round((lv - p) / t, 1)
+
+
 def with_the_move(side: str, htf_dir: str,
                   htf_name: str = "1h") -> dict:
     """Is the side on offer WITH the bigger move, or a bounce

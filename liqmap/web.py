@@ -8169,6 +8169,99 @@ def create_app() -> FastAPI:
         except Exception as exc:                        # noqa: BLE001
             return {**blank, "why": f"{type(exc).__name__}"}
 
+    def _struct_now(rt_, interval: str = "1h",
+                    limit: int = 200) -> dict:
+        """The SWING STRUCTURE on a higher timeframe.
+
+        Chris, on the version this replaces: "all you created was
+        another 15minute candle reader". He was right twice over.
+
+        FIRST, LITERALLY. That reading went through
+        `_tf_read(3600)`, which labels its interval with
+        `window_label` -- and `window_label` clamps every positive
+        value over 300 seconds to "15m". So it fetched the
+        15-minute candle, the same one the fourth voter already
+        reads. Nothing hourly was ever involved. A test below pins
+        that clamp so nobody routes a long timeframe through
+        `_tf_read` again.
+
+        SECOND, AND WORSE, THE IDEA WAS WRONG EVEN IF THE INTERVAL
+        HAD BEEN RIGHT. A candle's direction is close against its
+        own open, and that flips the moment price crosses back
+        through the open -- which is exactly what a strong bounce
+        does. Measured: an hour that opened at 5100 and sold to
+        5060 reads UP the instant price prints 5104 on the
+        retrace. It would have turned green at the top of the
+        bounce, the worst possible moment, on every timeframe.
+
+        WHAT CANNOT BE UNDONE BY A RETRACE IS STRUCTURE. A down
+        move is intact while price keeps making lower highs and
+        lower lows; a bounce that fails to take out the prior
+        swing high is a bounce, and one that takes it out is a
+        change of character. That is a fact about the SEQUENCE OF
+        SWINGS, not about where a bar happened to open, and
+        `structure()` has computed it in this package all along --
+        the candle-read panel already draws it.
+
+        `invalidation` IS THE USEFUL NUMBER. It is the level whose
+        breach ends the trend's character, so the panel can say
+        how much room is left before this stops being a bounce --
+        which a direction word never could.
+
+        RANGE IS AN HONEST THIRD ANSWER. With fewer than two highs
+        and two lows, or with the swings disagreeing, there is no
+        move to be with or against, and saying so beats inventing
+        a side.
+        """
+        from .structure import structure as _structure
+
+        out = {"interval": str(interval), "dir": "", "note": "",
+               "invalidation": None, "bars": 0, "source": "",
+               "last_high": None, "last_low": None}
+        try:
+            svc = getattr(rt_, "ofi", None)
+            tape = getattr(svc, "tape", None) if svc else None
+            if tape is None:
+                return {**out, "note": "no tape is running"}
+            bars = list(tape.history(interval, limit=int(limit)) or ())
+            src = "the live builder"
+            # THE DISK, WHEN THE BUILDER IS SHORT OR ABSENT. The
+            # tape builds 1m, 5m and 15m by default; an hourly
+            # exists only because the startup seed created it, and
+            # a container that missed the seed would show nothing
+            # here for a day. Same series, already stored.
+            if len(bars) < 20:
+                rec = getattr(rt_, "_candlerec", None)
+                store = getattr(rec, "store", None) if rec else None
+                if store is not None:
+                    kept = list(store.recent(
+                        getattr(rec, "symbol", "ES"), str(interval),
+                        int(limit)) or ())
+                    if len(kept) > len(bars):
+                        bars = [c.to_candle() for c in kept]
+                        src = "the stored candles"
+            if len(bars) < 20:
+                return {**out, "bars": len(bars), "source": src,
+                        "note": (f"only {len(bars)} {interval} candles "
+                                 "-- not enough to read structure")}
+            st = _structure(bars)
+            return {"interval": str(interval),
+                    # RANGE IS NOT A DIRECTION. Reported as a blank
+                    # so the comparison downstream reads "no move
+                    # to be with" rather than inventing a side.
+                    "dir": ("" if st.direction == "range"
+                            else str(st.direction)),
+                    "note": st.describe(),
+                    "invalidation": (None if st.invalidation is None
+                                     else float(st.invalidation)),
+                    "last_high": (None if st.last_high is None
+                                  else float(st.last_high.px)),
+                    "last_low": (None if st.last_low is None
+                                 else float(st.last_low.px)),
+                    "bars": len(bars), "source": src}
+        except Exception as exc:                        # noqa: BLE001
+            return {**out, "note": f"{type(exc).__name__}"}
+
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
                     bounce: float | None = None,
                     held_s: float | None = None,
@@ -8296,21 +8389,17 @@ def create_app() -> FastAPI:
         # `_tf_read` the dials use, so the number the rule votes
         # on and the candle the chart draws are one reading.
         _tf15_dir, _, _, _ = _tf_read(900)
-        # THE HOURLY, AS THE BOUNCE CHECK.
+        # THE HIGHER-TIMEFRAME STRUCTURE, AS THE BOUNCE CHECK.
         #
-        # Chris: "i just need to know that when a direction is
-        # selected its in the direction everything else is saying
-        # instead of taking trades on bounces". Every voter the
-        # rule has is intrabar or near it, so a sharp retrace can
-        # line all four up inside a larger move going the other
-        # way. An hourly candle cannot be flipped by a 15-minute
-        # retrace, which is the whole reason it is this one.
-        #
-        # Through the SAME `_tf_read` the dials use, so the candle
-        # the check reads and the candle the chart draws are one
-        # reading. Seeded with 200 hours at startup, so it has a
-        # direction from the first second.
-        _h1_dir, _h1_name, _, _ = _tf_read(3600)
+        # This was `_tf_read(3600)`, which read the 15-minute
+        # candle -- `window_label` clamps everything over 300
+        # seconds to "15m" -- and would have been the wrong
+        # reading even at the right interval, because a candle's
+        # direction flips when price crosses back through its
+        # open, which is what a bounce is. `_struct_now` says why
+        # at length.
+        _h1 = _struct_now(rt_, "1h")
+        _h1_dir, _h1_name = _h1["dir"], "1h structure"
         # THE INTENT LINE, ON THE CANDLES HE TRADES. His choice
         # when asked which series feeds it: "The 15m you trade" --
         # the same candle that is already the fourth voter, so the
@@ -8422,9 +8511,9 @@ def create_app() -> FastAPI:
                     "four": {"want": "", "name": "", "rows": [],
                              "agreed": 0, "of": 4, "all_on": False},
                     "intent": _intent, "cvd": _cvd,
-                    "htf": {"dir": "", "name": _h1_name or "1h",
-                            "state": "", "with": None,
-                            "say": why, "would_block": False,
+                    "htf": {**_h1, "dir": "", "state": "",
+                            "with": None, "say": why,
+                            "would_block": False, "room_ticks": None,
                             "entries": 0, "bounces": 0,
                             "decides": False},
                     "bar_ts": 0.0, "decides": True}
@@ -8709,6 +8798,21 @@ def create_app() -> FastAPI:
                 # in and the only way either of them earns a vote.
                 "intent": _intent,
                 "cvd": _cvd,
+                # THE STRUCTURE BEHIND THE BOUNCE CHECK, merged
+                # onto the verdict the rule produced. The level
+                # and the note are the whole value of reading
+                # structure instead of a candle: they say how much
+                # room is left before this stops being a bounce.
+                "htf": {**(out.get("htf") or {}), **_h1,
+                        # HOW MUCH ROOM IS LEFT before this stops
+                        # being a bounce. The level alone means
+                        # nothing without the distance to it, and
+                        # the distance is the thing a trader acts
+                        # on -- two ticks of room and forty are
+                        # not the same setup.
+                        "room_ticks": _fr.room_to(
+                            _h1.get("invalidation"),
+                            float(cur.close or 0.0))},
                 "open": float(cur.open or 0.0),
                 "high": float(cur.high or 0.0),
                 "low": float(cur.low or 0.0),
@@ -18926,7 +19030,7 @@ function paintFusedGate(FG) {
        and a sharp retrace can line all four voters up inside a
        larger move going the other way. This is the one that
        cannot be flipped by a 15-minute pullback. */
-    + leg(esc(((FG.htf || {}).name) || '1h'), (FG.htf || {}).dir)
+    + leg('1h struct', (FG.htf || {}).dir)
     + ((FG.tf && FG.tf.on)
         ? leg(esc(FG.tf.name || 'tf') + ' candle', FG.tf.dir)
         : '')
@@ -19159,6 +19263,25 @@ function paintFusedGate(FG) {
               ? '<b class="long">WITH THE MOVE</b> '
               : '<b style="color:var(--dim)">no read</b> ')
           + '<span class="thin">' + esc(FG.htf.say || '') + '</span>'
+          /* THE STRUCTURE ITSELF, and the level that ends it.
+             A direction word with no level behind it is the
+             candle reading this replaced -- the level is the
+             whole reason structure is worth reading. */
+          + (FG.htf.note
+              ? '<br><span class="thin">' + esc(FG.htf.note)
+                + (FG.htf.room_ticks !== null
+                   && FG.htf.room_ticks !== undefined
+                    ? ' &middot; <b>'
+                      + Math.abs(Number(FG.htf.room_ticks)).toFixed(0)
+                      + ' ticks</b> of room before that breaks'
+                    : '')
+                + (Number(FG.htf.bars || 0)
+                    ? ' &middot; ' + Number(FG.htf.bars) + ' candles'
+                      + (FG.htf.source ? ' from ' + esc(FG.htf.source)
+                                       : '')
+                    : '')
+                + '</span>'
+              : '')
           + (FG.htf.would_block
               ? ' &middot; <b class="short">this entry is one of '
                 + 'them</b>'

@@ -265,18 +265,33 @@ class TestItReachesThePanel:
         i = src.index(f"    def {name}(")
         return src[i:src.index("\n    def ", i + 10)]
 
-    def test_the_gate_reads_the_hourly(self):
-        fn = self._fn("_fused_gate")
-        assert "_h1_dir, _h1_name, _, _ = _tf_read(3600)" in fn
-        assert "htf_dir=_h1_dir," in fn
+    def test_the_gate_reads_the_structure_not_a_candle(self):
+        """BEHAVIOUR, NOT SOURCE TEXT.
 
-    def test_it_is_not_one_of_the_two_dials(self):
-        """It has to hold whatever those are set to -- a dial on
-        1m cannot switch the bounce check off."""
+        The test this replaces asserted the string
+        `_tf_read(3600)` appeared in the source. That proved the
+        CALL existed and nothing about what it returned -- and
+        what it returned was the 15-minute candle, because
+        `window_label` clamps everything over 300 seconds to
+        "15m". Twenty-five mutations passed over it. Chris found
+        it by looking at the panel.
+        """
         fn = self._fn("_fused_gate")
-        i = fn.index("_h1_dir, _h1_name, _, _ = _tf_read(3600)")
-        assert "tf_s" not in fn[i:i + 60]
-        assert "tf2_s" not in fn[i:i + 60]
+        assert '_h1 = _struct_now(rt_, "1h")' in fn
+        assert "_tf_read(3600)" not in fn.replace(
+            "# This was `_tf_read(3600)`", "")
+
+    def test_window_label_still_clamps_so_nobody_tries_again(self):
+        """THE TRAP, PINNED. Anything that reaches past 15m
+        through `_tf_read` silently gets the 15-minute candle. If
+        this ever stops being true the clamp was fixed and a
+        timeframe selector could be widened -- but until then,
+        routing an hourly through it is a bug that looks like
+        working code."""
+        from liqmap.journal import window_label
+        assert window_label(3600.0) == "15m"
+        assert window_label(14400.0) == "15m"
+        assert window_label(900.0) == "15m"
 
     def test_both_payloads_carry_it(self):
         fn = self._fn("_fused_gate")
@@ -327,17 +342,45 @@ class TestItRenders:
                       {**TestThePanelActuallyRenders.BAR, **self.BASE,
                        "htf": htf})
 
+    STRUCT = {"dir": "down", "name": "1h structure", "state": "bounce",
+              "with": False, "would_block": True,
+              "say": "a bounce -- the 1h structure is down and this "
+                     "is a up entry",
+              "note": "down (lower highs and lower lows), invalidated "
+                      "on a close beyond 5,124.50",
+              "invalidation": 5124.5, "room_ticks": 54.0,
+              "bars": 192, "source": "the live builder",
+              "entries": 11, "bounces": 3, "decides": False}
+
     def test_a_bounce_says_so_loudly(self, page_js):
-        html = self.draw(page_js,
-                         {"dir": "down", "name": "1h", "state": "bounce",
-                          "with": False, "would_block": True,
-                          "say": "a bounce -- the 1h is down and this "
-                                 "is a up entry",
-                          "entries": 11, "bounces": 3, "decides": False})
+        html = self.draw(page_js, dict(self.STRUCT))
         assert "BOUNCE" in html
         assert "this entry is one of them" in html
         assert "would have stopped <b>3</b> of 11 entries" in html
         assert "nothing is blocked" in html
+
+    def test_the_structure_itself_is_on_screen(self, page_js):
+        """A DIRECTION WORD WITH NO LEVEL BEHIND IT is the candle
+        reading this replaced. The level is the whole reason
+        structure is worth reading."""
+        html = self.draw(page_js, dict(self.STRUCT))
+        assert "lower highs and lower lows" in html
+        assert "5,124.50" in html
+        assert "192 candles" in html
+        assert "from the live builder" in html
+
+    def test_the_room_left_is_on_screen_in_ticks(self, page_js):
+        """TWO TICKS OF ROOM AND FIFTY are not the same setup,
+        and the level alone cannot say which you have."""
+        html = self.draw(page_js, dict(self.STRUCT))
+        assert "<b>54 ticks</b> of room before that breaks" in html
+
+    def test_no_room_number_when_there_is_no_level(self, page_js):
+        html = self.draw(page_js,
+                         {**self.STRUCT, "invalidation": None,
+                          "room_ticks": None})
+        assert "of room before that breaks" not in html
+        assert "lower highs and lower lows" in html
 
     def test_with_the_move_says_that_instead(self, page_js):
         html = self.draw(page_js,
@@ -369,3 +412,357 @@ class TestItRenders:
 
 
 from tests.test_stack_strip import page_js  # noqa: E402,F401
+
+
+class TestItReadsStructureAndNotACandle:
+    """THE FIX FOR THE THING CHRIS CAUGHT: "all you created was
+    another 15minute candle reader".
+
+    Two failures, both pinned here by BEHAVIOUR rather than by
+    source text -- source text is what let the first version
+    ship.
+
+      1. `_tf_read(3600)` fetched the 15-minute candle, because
+         `window_label` clamps everything over 300 seconds to
+         "15m". Pinned in `TestItReachesThePanel`.
+
+      2. A candle's direction is close against its own open, so
+         it FLIPS when price crosses back through that open --
+         which is what a bounce is. The test below drives that
+         exact case and shows the candle reading turning green at
+         the top of the bounce while structure does not move.
+    """
+
+    @staticmethod
+    def struct_now():
+        """`_struct_now`, lifted out of `create_app`'s closure."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("    def _struct_now(rt_, interval:")
+        body = src[i:src.index("\n    def ", i + 10)]
+        body = "\n".join(ln[4:] if ln.startswith("    ") else ln
+                         for ln in body.split("\n"))
+        # RELATIVE IMPORTS NEED A PACKAGE. Lifted out of the
+        # module they came from, `from .structure import ...` has
+        # nothing to resolve against -- so they are made absolute
+        # here rather than the namespace being faked, which would
+        # hide a genuinely broken import.
+        body = body.replace("from .", "from liqmap.")
+        ns: dict = {}
+        exec(compile(body, "web.py:_struct_now", "exec"), ns)  # noqa: S102
+        return ns["_struct_now"]
+
+    @staticmethod
+    def candles(path, step=3600.0):
+        from liqmap.structure import Candle
+        out = []
+        for i, px in enumerate(path):
+            o = path[i - 1] if i else px
+            out.append(Candle(ts=i * step, open=o,
+                              high=max(o, px) + 0.5,
+                              low=min(o, px) - 0.5,
+                              close=px, volume=100.0))
+        return out
+
+    @staticmethod
+    def downtrend():
+        """A descending zigzag: lower highs and lower lows."""
+        path, hi = [], 5200.0
+        for _ in range(5):
+            path += [hi - k * 8 for k in range(5)]
+            lo = path[-1]
+            path += [lo + k * 5 for k in range(4)]
+            hi = path[-1] - 2
+            path[-1] = hi
+        return path
+
+    def rt(self, bars, interval="1h"):
+        class Tape:
+            def history(self_, iv, limit=200):
+                return list(bars) if iv == interval else []
+        class Svc:
+            tape = Tape()
+        class Rt:
+            ofi = Svc()
+        return Rt()
+
+    def test_it_calls_a_downtrend_down(self):
+        got = self.struct_now()(
+            self.rt(self.candles(self.downtrend())), "1h")
+        assert got["dir"] == "down"
+        assert got["invalidation"] is not None
+        assert "lower highs and lower lows" in got["note"]
+        assert got["source"] == "the live builder"
+
+    def test_the_invalidation_is_the_last_swing_high(self):
+        """THE USEFUL NUMBER. A direction word with no level
+        behind it is the candle reading this replaced."""
+        bars = self.candles(self.downtrend())
+        got = self.struct_now()(self.rt(bars), "1h")
+        assert got["invalidation"] == got["last_high"]
+        assert got["invalidation"] > bars[-1].close
+
+    def test_a_bounce_does_not_flip_it_but_would_flip_a_candle(self):
+        """THE DECISIVE TEST, and the one the first version would
+        have failed.
+
+        Take the downtrend, then bounce hard -- far enough that
+        the last bar closes well above its own open, which is all
+        a candle direction looks at. Structure must still read
+        DOWN, because no swing high has been taken out.
+        """
+        path = self.downtrend()
+        low = path[-1]
+        # Big enough that the last candle closes well above its
+        # own open, small enough that no swing high is taken out.
+        # That gap is the whole difference between the two
+        # readings, so the test asserts both halves below.
+        bounce = [low + k * 2.0 for k in range(1, 4)]
+        bars = self.candles(path + bounce)
+        got = self.struct_now()(self.rt(bars), "1h")
+        last = bars[-1]
+        # What a candle reading would have said, spelled out so
+        # this test cannot pass by the two agreeing.
+        candle_dir = "up" if last.close > last.open else "down"
+        assert candle_dir == "up", "the bounce is not a bounce"
+        assert got["dir"] == "down", \
+            "structure flipped on a retrace -- it is reading a " \
+            "candle again"
+        assert last.close < got["invalidation"], \
+            "the bounce took out the swing high; not a bounce"
+
+    def test_taking_out_the_swing_high_does_change_it(self):
+        """AND IT IS NOT MERELY STUCK. A reading that never
+        changes is as useless as one that flips on noise."""
+        path = self.downtrend()
+        bars = self.candles(path)
+        inv = self.struct_now()(self.rt(bars), "1h")["invalidation"]
+        # Rally clean through the last swing high and build new
+        # higher highs and higher lows above it. The trailing
+        # bars matter: the fractal needs n bars AFTER a pivot
+        # before it will confirm one, so a rally that ends at its
+        # high has no confirmed high in it yet.
+        up, px = [], path[-1]
+        for _ in range(6):
+            up += [px + k * 10 for k in range(6)]
+            px = up[-1]
+            up += [px - k * 4 for k in range(1, 5)]
+            px = up[-1]
+        up += [px + k * 6 for k in range(1, 6)]
+        got = self.struct_now()(self.rt(self.candles(path + up)), "1h")
+        assert max(up) > inv
+        assert got["dir"] == "up", got["note"]
+        assert "higher highs and higher lows" in got["note"]
+
+    def test_swings_that_disagree_are_a_range_not_a_side(self):
+        """RANGE IS AN HONEST THIRD ANSWER. Inventing a side
+        there is what fills the tally with nothing."""
+        path = [5000 + (12 if i % 2 else -12) + (i % 7) * 3
+                for i in range(60)]
+        got = self.struct_now()(self.rt(self.candles(path)), "1h")
+        assert got["dir"] == ""
+        assert got["note"]
+
+    def test_too_few_candles_says_how_few(self):
+        got = self.struct_now()(
+            self.rt(self.candles([5000.0, 5001.0, 5002.0])), "1h")
+        assert got["dir"] == ""
+        assert "only 3 1h candles" in got["note"]
+
+    def test_no_tape_says_so(self):
+        class Rt:
+            ofi = None
+        got = self.struct_now()(Rt(), "1h")
+        assert got["dir"] == ""
+        assert got["note"] == "no tape is running"
+
+    def test_a_raising_tape_is_caught(self):
+        class Tape:
+            def history(self_, iv, limit=200):
+                raise RuntimeError("nope")
+        class Svc:
+            tape = Tape()
+        class Rt:
+            ofi = Svc()
+        got = self.struct_now()(Rt(), "1h")
+        assert got["dir"] == ""
+        assert got["note"] == "RuntimeError"
+
+    def test_it_falls_back_to_the_disk_when_the_builder_is_short(self):
+        """THE TAPE BUILDS 1m, 5m AND 15m BY DEFAULT. An hourly
+        exists only because the startup seed made one, so a
+        container that missed the seed would show nothing here
+        for a day."""
+        from liqmap.live import LiveCandle
+        bars = self.candles(self.downtrend())
+        stored = [LiveCandle(interval_s=3600.0, start_ts=c.ts,
+                             open=c.open, high=c.high, low=c.low,
+                             close=c.close, volume=c.volume)
+                  for c in bars]
+
+        class Store:
+            def recent(self_, sym, iv, limit):
+                return list(stored)
+
+        class Rec:
+            store = Store()
+            symbol = "ES"
+
+        class Tape:
+            def history(self_, iv, limit=200):
+                return []
+
+        class Svc:
+            tape = Tape()
+
+        class Rt:
+            ofi = Svc()
+            _candlerec = Rec()
+
+        got = self.struct_now()(Rt(), "1h")
+        assert got["dir"] == "down"
+        assert got["source"] == "the stored candles"
+
+    def test_the_live_builder_wins_when_it_has_enough(self):
+        """STORED BARS END AT THE LAST FLUSH. The builder has the
+        bar in progress, and structure read without it is one bar
+        behind -- so the disk is a fallback, never a
+        replacement."""
+        from liqmap.live import LiveCandle
+        live = self.candles(self.downtrend())
+        stale = [LiveCandle(interval_s=3600.0, start_ts=c.ts,
+                            open=c.open, high=c.high, low=c.low,
+                            close=c.close, volume=c.volume)
+                 for c in live[:30]]
+
+        class Store:
+            def recent(self_, sym, iv, limit):
+                return list(stale)
+
+        class Rec:
+            store = Store()
+            symbol = "ES"
+
+        class Tape:
+            def history(self_, iv, limit=200):
+                return list(live)
+
+        class Svc:
+            tape = Tape()
+
+        class Rt:
+            ofi = Svc()
+            _candlerec = Rec()
+
+        got = self.struct_now()(Rt(), "1h")
+        assert got["source"] == "the live builder"
+        assert got["bars"] == len(live)
+
+    def test_a_shorter_store_does_not_replace_a_longer_builder(self):
+        """THE FALLBACK IS FOR MORE HISTORY, NOT DIFFERENT
+        HISTORY. With the builder short but still ahead of the
+        disk, taking the disk would THROW BARS AWAY -- and the
+        row would report less history than it has, which is the
+        one number used to judge whether to trust it.
+
+        The builder is under the 20-bar floor here on purpose:
+        that is the only path on which the fallback runs at all.
+        """
+        from liqmap.live import LiveCandle
+        live = self.candles(self.downtrend())[:15]
+        stale = [LiveCandle(interval_s=3600.0, start_ts=c.ts,
+                            open=c.open, high=c.high, low=c.low,
+                            close=c.close, volume=c.volume)
+                 for c in live[:5]]
+
+        class Store:
+            def recent(self_, sym, iv, limit):
+                return list(stale)
+
+        class Rec:
+            store = Store()
+            symbol = "ES"
+
+        class Tape:
+            def history(self_, iv, limit=200):
+                return list(live)
+
+        class Svc:
+            tape = Tape()
+
+        class Rt:
+            ofi = Svc()
+            _candlerec = Rec()
+
+        got = self.struct_now()(Rt(), "1h")
+        assert got["bars"] == 15, got
+        assert "only 15 1h candles" in got["note"]
+        assert got["source"] == "the live builder"
+
+    def test_the_bar_count_is_the_real_one(self):
+        """A CONSTANT HERE draws "0 candles" beside a direction,
+        which reads as a reading built out of nothing."""
+        bars = self.candles(self.downtrend())
+        got = self.struct_now()(self.rt(bars), "1h")
+        assert got["bars"] == len(bars) > 20
+
+    def test_the_reading_is_hourly_not_fifteen_minute(self):
+        """THE ORIGINAL BUG, AS A BEHAVIOUR TEST. The reader must
+        ask for the interval it was given and nothing else."""
+        asked = []
+
+        class Tape:
+            def history(self_, iv, limit=200):
+                asked.append(iv)
+                return []
+
+        class Svc:
+            tape = Tape()
+
+        class Rt:
+            ofi = Svc()
+
+        self.struct_now()(Rt(), "1h")
+        assert asked == ["1h"], asked
+        assert "15m" not in asked
+
+
+class TestTheRoomLeft:
+    """THE LEVEL ALONE MEANS NOTHING. "Invalidated beyond 5,124.50"
+    is not actionable without the distance to it, and two ticks of
+    room and fifty are not the same setup."""
+
+    def test_it_is_in_ticks_not_points(self):
+        """A FOUR-TIMES ERROR THAT LOOKS PLAUSIBLE. On ES a tick
+        is 0.25, so a room reading in points reads as a quarter
+        of the real distance and still looks like a number."""
+        assert fr.room_to(5124.50, 5111.00) == 54.0
+        assert fr.room_to(5124.50, 5111.00) != 13.5
+
+    def test_it_is_signed(self):
+        """Below the level and above it are opposite situations."""
+        assert fr.room_to(5124.50, 5111.00) > 0
+        assert fr.room_to(5100.00, 5111.00) < 0
+
+    def test_no_level_is_no_number(self):
+        for bad in (None, 0, 0.0, "", "x", []):
+            assert fr.room_to(bad, 5111.0) is None
+
+    def test_junk_never_raises(self):
+        for bad in (None, "x", [], {}):
+            assert fr.room_to(5124.5, bad) is None
+
+    def test_a_zero_tick_falls_back_rather_than_blanking(self):
+        """A TICK SIZE IS A CONSTANT, NOT A SETTING. Zero here is
+        a programming error, and blanking the row for it would
+        hide the mistake behind a state that looks like "no
+        structure yet". The instrument's tick is used instead."""
+        assert fr.room_to(5124.5, 5111.0, tick=0) == 54.0
+        assert fr.room_to(5124.5, 5111.0, tick=-1) == 54.0
+
+    def test_the_gate_uses_it_rather_than_its_own_arithmetic(self):
+        src = (SRC / "web.py").read_text()
+        i = src.index("    def _fused_gate(")
+        fn = src[i:src.index("\n    def ", i + 10)]
+        assert '"room_ticks": _fr.room_to(' in fn
+        # And not a second copy of the division.
+        assert "/ 0.25, 1))}" not in fn
