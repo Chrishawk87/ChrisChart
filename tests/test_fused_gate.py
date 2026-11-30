@@ -156,12 +156,20 @@ class TestHisFourCases:
                       high=5010.0, low=4998.0, close=5009.0, **FULL)
         assert out["where"] == "apart"
         assert out["agree"] is False
-        # SAID THE WAY THE CHART SAYS IT. The renderer washes a bar
-        # whose book and price disagree, so the panel names the
-        # same thing the candle shows rather than inventing a
-        # second vocabulary for it.
-        assert "they disagree" in out["say"]
-        assert "greys this bar" in out["say"]
+        # NAMED THE WAY CHRIS READS IT. "if the OFI is down and
+        # tick is up that is considered a sell pullback". The OFI
+        # names the side; the tick says whether this is running
+        # with it or against it. Still not traded -- naming the
+        # state changed what the panel says, not what the rule
+        # does.
+        assert "sell pullback" in out["say"]
+        assert out["two_row"] == {"side": "down", "kind": "pullback",
+                                  "name": "sell pullback"}
+        # THE GREY IS STILL THE CHART'S, and still carried --
+        # it just is not what the sentence is about any more.
+        # `grayed` is None here because this call passes no
+        # `tradeable`; the test below pins it where one is given.
+        assert "grayed" in out
 
     def test_read_it_like_a_normal_candle(self):
         """"or read it like normal candle" -- where the close sits
@@ -2552,14 +2560,15 @@ class TestWhatItSaysAboutTheTwo:
         assert out["side"] == ""
         assert out["grayed"] is True
         assert out["say"] == ("the OFI candle is down and the tick "
-                              "candle is up -- they disagree, and "
-                              "the chart greys this bar")
+                              "candle is up -- a sell pullback, so "
+                              "no trade: the tick is running "
+                              "against the OFI")
 
     def test_agreeing_says_so_and_names_both(self):
         out = fr.read(ofi_dir="up", tick_dir="up", **self.KW, **FULL)
         assert out["where"] == "together"
         assert out["say"] == ("the OFI candle is up and the tick "
-                              "candle is up -- they agree")
+                              "candle is up -- a buy continuation")
 
     @pytest.mark.parametrize("ofi,tick,word", [
         ("", "up", "OFI candle has no direction"),
@@ -4901,3 +4910,144 @@ class TestTheBookIsSteadiedWithHysteresis:
                            "band": band})
             assert "flips past" in html
             assert "the colour of the candle" not in html
+
+
+class TestTheFourOnThePanel:
+    """The four states, and which voter is in the way."""
+
+    BASE = {"tick_dir": "up", "ofi_dir": "up", "where": "together",
+            "agree": True, "side": "up",
+            "turning": {"dir": "up", "ticks_off": 3.0,
+                        "travel": 6.0, "band": 4.0, "decides": True}}
+
+    def draw(self, page_js, **kw):
+        from tests.test_stack_strip import run_js
+        return run_js(page_js, "fusedGate",
+                      {**TestThePanelActuallyRenders.BAR,
+                       **self.BASE, **kw})
+
+    @pytest.mark.parametrize("ofi,tick,name", [
+        ("up", "up", "BUY CONTINUATION"),
+        ("up", "down", "BUY PULLBACK"),
+        ("down", "down", "SELL CONTINUATION"),
+        ("down", "up", "SELL PULLBACK"),
+    ])
+    def test_it_draws_the_name(self, page_js, ofi, tick, name):
+        kind = "continuation" if ofi == tick else "pullback"
+        side = "buy" if ofi == "up" else "sell"
+        html = self.draw(page_js, ofi_dir=ofi, tick_dir=tick,
+                         where=("together" if ofi == tick else "apart"),
+                         two_row={"side": ofi, "kind": kind,
+                                  "name": f"{side} {kind}"})
+        assert name in html
+        assert "SETTLING" not in html
+
+    def test_a_pullback_says_it_is_never_traded(self, page_js):
+        html = self.draw(page_js, ofi_dir="down", tick_dir="up",
+                         where="apart",
+                         two_row={"side": "down", "kind": "pullback",
+                                  "name": "sell pullback"})
+        assert "named, never traded" in html
+        assert "running against the OFI" in html
+
+    def test_a_continuation_does_not(self, page_js):
+        html = self.draw(page_js,
+                         two_row={"side": "up", "kind": "continuation",
+                                  "name": "buy continuation"})
+        assert "never traded" not in html
+
+    def test_the_colour_follows_the_ofi_on_both(self, page_js):
+        """A PULLBACK AGAINST A DOWN OFI IS STILL A SELL SETUP.
+        Painting it neutral hides which way it is against."""
+        for kind in ("continuation", "pullback"):
+            html = self.draw(page_js, ofi_dir="down",
+                             tick_dir=("down" if kind == "continuation"
+                                       else "up"),
+                             where=("together" if kind == "continuation"
+                                    else "apart"),
+                             two_row={"side": "down", "kind": kind,
+                                      "name": f"sell {kind}"})
+            assert "var(--down)" in html
+
+    def test_the_four_are_drawn_with_the_odd_one_out(self, page_js):
+        html = self.draw(page_js, ofi_dir="down", tick_dir="down",
+                         where="together", side="down",
+                         turning={"dir": "up", "ticks_off": 1.0,
+                                  "travel": 2.0, "band": 4.0,
+                                  "decides": True},
+                         two_row={"side": "down", "kind": "continuation",
+                                  "name": "sell continuation"},
+                         four={"want": "down", "of": 4, "agreed": 3,
+                               "all_on": True,
+                               "name": "sell continuation",
+                               "rows": [
+                                   {"name": "outer OFI", "dir": "down",
+                                    "on": True},
+                                   {"name": "inner tick", "dir": "down",
+                                    "on": True},
+                                   {"name": "15m", "dir": "down",
+                                    "on": True},
+                                   {"name": "turning", "dir": "up",
+                                    "on": True}]})
+        assert "all four must agree to open" in html
+        assert "3 of 4 with the DOWN" in html
+        # THE ODD ONE OUT IS DIMMED, the three that agree are not.
+        # Drawing all four the same way makes the line a list of
+        # readings rather than a vote, which is the one thing it
+        # is there to be.
+        assert 'style="color:var(--dim)">turning UP' in html
+        assert '<b class="short">outer OFI DOWN' in html
+        assert '<b class="short">15m DOWN' in html
+        assert 'style="color:var(--dim)">outer OFI' not in html
+
+    def test_a_blank_voter_says_blank_not_nothing(self, page_js):
+        """BLANK AND OPPOSED ARE DIFFERENT PROBLEMS and only one
+        of them is waiting."""
+        html = self.draw(page_js,
+                         four={"want": "up", "of": 4, "agreed": 3,
+                               "all_on": True, "name": "buy continuation",
+                               "rows": [
+                                   {"name": "outer OFI", "dir": "up",
+                                    "on": True},
+                                   {"name": "inner tick", "dir": "up",
+                                    "on": True},
+                                   {"name": "15m", "dir": "up",
+                                    "on": True},
+                                   {"name": "turning", "dir": "",
+                                    "on": True}]})
+        assert "turning BLANK" in html
+
+    def test_it_stays_quiet_when_the_four_are_not_all_on(self, page_js):
+        """THE PANEL MUST NOT CLAIM FOUR when two of them are
+        switched off -- that is a weaker rule in the same words."""
+        html = self.draw(page_js,
+                         four={"want": "up", "of": 4, "agreed": 2,
+                               "all_on": False, "name": "", "rows": []})
+        assert "all four must agree" not in html
+
+    def test_the_turning_line_stops_saying_shown_only(self, page_js):
+        html = self.draw(page_js)
+        assert "one of the four" in html
+        assert "shown only</b>, the rule reads" not in html
+
+    def test_and_still_says_it_when_it_is_off(self, page_js):
+        html = self.draw(page_js,
+                         turning={"dir": "up", "ticks_off": 3.0,
+                                  "travel": 6.0, "band": 4.0,
+                                  "decides": False})
+        assert "shown only" in html
+        assert "one of the four" not in html
+
+    def test_a_blank_turning_that_votes_says_it_is_blocking(self, page_js):
+        html = self.draw(page_js,
+                         turning={"dir": "", "ticks_off": 0.0,
+                                  "travel": 0.0, "band": 4.0,
+                                  "decides": True})
+        assert "nothing trades until it does" in html
+
+    def test_an_old_payload_still_reads_as_together(self, page_js):
+        """A STALE PAGE MUST NOT FALL THROUGH TO NOTHING SETTLED.
+        That is a different state and reads as a bug."""
+        html = self.draw(page_js, two_row=None)
+        assert "BOTH UP" in html
+        assert "NOTHING SETTLED" not in html

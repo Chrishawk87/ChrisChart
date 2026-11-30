@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from liqmap.ofibar import CHOP, GREEN, RED, OfiBarBuilder, paint_of
 from liqmap.tickbar import TickBars
 
@@ -295,3 +297,283 @@ class TestTheColourReachesTheGate:
                          "raw_side", "_was", "_band"):
                 assert gone not in ln, \
                     f"the chart-sourced row is computing with {gone}"
+
+
+class TestTheFourStates:
+    """Chris: "instead of it the fused saying settling when the ofI
+    is down and the inner tick id down as well that will be
+    considered a sell continuation and if the OFI is down and tick
+    is up that is considered a sell pullback vise versa for the
+    buy".
+
+    THE OFI NAMES THE SIDE, THE TICK NAMES THE KIND. It is the
+    slower of the two and the one he treats as the trend.
+    """
+
+    def test_the_four(self):
+        from liqmap.fusedread import two_row
+        assert two_row("up", "up")["name"] == "buy continuation"
+        assert two_row("up", "down")["name"] == "buy pullback"
+        assert two_row("down", "down")["name"] == "sell continuation"
+        assert two_row("down", "up")["name"] == "sell pullback"
+
+    def test_the_side_is_the_ofis_whatever_the_tick_does(self):
+        from liqmap.fusedread import two_row
+        for tick in ("up", "down"):
+            assert two_row("down", tick)["side"] == "down"
+            assert two_row("up", tick)["side"] == "up"
+
+    def test_half_the_evidence_is_not_a_state(self):
+        """A NAME BUILT ON ONE CHART READS LIKE ONE BUILT ON TWO."""
+        from liqmap.fusedread import two_row
+        for ofi, tick in (("", "up"), ("flat", "up"), ("up", ""),
+                          ("up", "flat"), ("", "")):
+            assert two_row(ofi, tick)["name"] == ""
+
+    def test_junk_never_raises(self):
+        from liqmap.fusedread import two_row
+        for bad in (None, 0, 1.5, [], {}, "UP"):
+            assert two_row(bad, bad)["name"] in ("", "buy continuation",
+                                                 "sell continuation")
+
+    def test_a_pullback_is_named_and_still_refused(self):
+        """NAMING IT CHANGED THE PANEL, NOT THE RULE."""
+        from liqmap import fusedread as fr
+        out = fr.read(ofi_dir="down", tick_dir="up", open_px=5000.0,
+                      high=5010.0, low=4998.0, close=5009.0,
+                      net_ofi=-4000, ofi_target=4000, prints=10000,
+                      tick_target=10000)
+        assert out["two_row"]["name"] == "sell pullback"
+        assert out["where"] == "apart"
+        assert out["side"] == ""
+
+    def test_a_continuation_is_the_state_that_offers_a_side(self):
+        from liqmap import fusedread as fr
+        out = fr.read(ofi_dir="down", tick_dir="down", open_px=5010.0,
+                      high=5011.0, low=4998.0, close=4999.0,
+                      net_ofi=-4000, ofi_target=4000, prints=10000,
+                      tick_target=10000)
+        assert out["two_row"]["name"] == "sell continuation"
+        assert out["where"] == "together"
+        assert out["side"] == "down"
+
+
+class TestSettlingIsGoneOnTheChartRows:
+    """Chris chose it: the rows are colours of candles already on
+    the screen, so there is no stretch where they have not arrived
+    yet. It stays on the fused bar's own legs, where there is."""
+
+    KW = dict(open_px=5010.0, high=5011.0, low=4998.0, close=4999.0,
+              net_ofi=-10, ofi_target=4000, prints=5,
+              tick_target=10000)
+
+    def test_an_empty_bar_settles_nothing_by_default(self):
+        from liqmap import fusedread as fr
+        out = fr.read(ofi_dir="down", tick_dir="down", **self.KW)
+        assert out["where"] == "settling"
+        assert out["settled"] is False
+
+    def test_and_reads_straight_through_with_it_off(self):
+        from liqmap import fusedread as fr
+        out = fr.read(ofi_dir="down", tick_dir="down",
+                      settle_on=False, **self.KW)
+        assert out["where"] == "together"
+        assert out["settled"] is True
+        assert out["settle_why"] == ""
+        assert out["two_row"]["name"] == "sell continuation"
+
+    def test_the_settle_exit_cannot_fire_either(self):
+        """A RULE THAT CANNOT ENTER A STATE MUST NOT EXIT ON
+        LEAVING IT, or every new bar closes the trade."""
+        from liqmap import fusedread as fr
+        out = fr.read(ofi_dir="down", tick_dir="down",
+                      settle_on=False, **self.KW)
+        assert fr.exit_reason("down", out["where"], tick_dir="down",
+                              settle_exit=True) == ""
+
+    def test_the_gate_turns_it_off_only_for_two_charts(self):
+        fn = TestTheColourReachesTheGate._fn("_fused_gate")
+        assert "settle_on=not bool(src)," in fn
+
+
+class TestAllFourMustAgree:
+    """Chris: "all 4 must agree on the auto trader before any trade
+    is taken 15 minute, turning, inner tick, outer OFI".
+
+    THE FIRST TWO ARE THE TWO ROWS -- that is the whole of
+    `where == "together"`. These tests are about the other two,
+    which were being drawn and not counted.
+    """
+
+    @staticmethod
+    def side(**kw):
+        from liqmap import fusedread as fr
+        base = dict(turn_dir="up", turn_on=True,
+                    tf15_dir="up", tf15_on=True)
+        return fr.entry_side("together", "up", **{**base, **kw})
+
+    def test_all_four_the_same_way_opens(self):
+        assert self.side() == ("up", "")
+
+    def test_the_fifteen_against_it_refuses_and_says_so(self):
+        got, why = self.side(tf15_dir="down")
+        assert got == ""
+        assert "15m" in why and "down" in why
+
+    def test_the_turning_against_it_refuses_and_says_so(self):
+        got, why = self.side(turn_dir="down")
+        assert got == ""
+        assert "turning" in why and "down" in why
+
+    @pytest.mark.parametrize("blank", ["", "flat", None])
+    def test_a_blank_fifteen_blocks(self, blank):
+        """HIS CHOICE, ASKED DIRECTLY. Treating blank as no
+        objection makes a four-way rule a three-way one."""
+        got, why = self.side(tf15_dir=blank)
+        assert got == ""
+        assert "no direction yet" in why
+
+    @pytest.mark.parametrize("blank", ["", "flat", None])
+    def test_a_blank_turning_blocks(self, blank):
+        got, why = self.side(turn_dir=blank)
+        assert got == ""
+        assert "turning row has no direction yet" in why
+
+    def test_switched_off_they_do_not_block(self):
+        """OFF IS OFF. The fused bar's own legs do not get a
+        fourth source out of the same bar read a third way."""
+        assert self.side(turn_on=False, tf15_on=False,
+                         turn_dir="", tf15_dir="") == ("up", "")
+
+    def test_the_hold_still_comes_first(self):
+        """KEPT, HIS CHOICE. All four agreeing for one print is
+        not an agreement that stood."""
+        from liqmap import fusedread as fr
+        got, why = fr.entry_side("together", "up", held_s=1.0,
+                                 min_hold_s=5.0, turn_dir="up",
+                                 turn_on=True, tf15_dir="up",
+                                 tf15_on=True)
+        assert got == ""
+        assert "5s" in why
+
+    def test_a_pullback_never_opens_however_the_four_sit(self):
+        from liqmap import fusedread as fr
+        assert fr.entry_side("apart", "", turn_dir="down",
+                             turn_on=True, tf15_dir="down",
+                             tf15_on=True)[0] == ""
+
+    def test_the_state_votes_on_the_turning_it_drew(self):
+        """ONE VALUE, NOT TWO. A panel drawing UP beside a refusal
+        that blames the turning is unreadable."""
+        from liqmap import fusedread as fr
+        prev, out = None, None
+        for close in (7184.00, 7180.00, 7175.00, 7169.50):
+            out = fr.state(ofi_dir="up", tick_dir="up", close=close,
+                           open_px=7160.5, high=7184.0, low=7154.0,
+                           net_ofi=4000, ofi_target=4000,
+                           prints=10000, tick_target=10000,
+                           bar_ts=1.0, prev=prev, held_s=99.0,
+                           turn_on=True, tf15_dir="up", tf15_on=True)
+            prev = out["held"]
+        assert out["turning"]["dir"] == "down"
+        assert out["turning"]["decides"] is True
+        assert out["entry"] == ""
+        assert "turning down" in out["why"]
+
+    def test_the_four_block_names_each_voter(self):
+        from liqmap import fusedread as fr
+        out = fr.state(ofi_dir="down", tick_dir="down",
+                       open_px=5010.0, high=5011.0, low=4998.0,
+                       close=4999.0, net_ofi=-4000, ofi_target=4000,
+                       prints=10000, tick_target=10000,
+                       settle_on=False, turn_on=True,
+                       tf15_dir="down", tf15_on=True)
+        f = out["four"]
+        assert f["want"] == "down"
+        assert f["of"] == 4 and f["all_on"] is True
+        assert [r["name"] for r in f["rows"]] == [
+            "outer OFI", "inner tick", "15m", "turning"]
+        assert f["name"] == "sell continuation"
+
+    def test_the_count_is_against_the_ofi(self):
+        from liqmap import fusedread as fr
+        out = fr.state(ofi_dir="down", tick_dir="up", open_px=5000.0,
+                       high=5010.0, low=4998.0, close=5009.0,
+                       net_ofi=-4000, ofi_target=4000, prints=10000,
+                       tick_target=10000, settle_on=False,
+                       turn_on=True, tf15_dir="up", tf15_on=True)
+        # OFI down; tick up, 15m up, turning whatever it reads.
+        assert out["four"]["want"] == "down"
+        assert out["four"]["agreed"] < 4
+
+    def test_the_gate_switches_them_on_with_the_two_charts(self):
+        fn = TestTheColourReachesTheGate._fn("_fused_gate")
+        assert "turn_on=bool(src), tf15_dir=_tf15_dir," in fn
+        assert "tf15_on=bool(src)," in fn
+        assert "_tf15_dir, _, _, _ = _tf_read(900)" in fn, \
+            "the 15m voter is not read in its own right"
+
+    def test_the_fifteen_is_not_one_of_the_two_dials(self):
+        """IT HOLDS WHATEVER THEY ARE SET TO. He named it as part
+        of the rule, so a dial set to 1m cannot switch it off."""
+        fn = TestTheColourReachesTheGate._fn("_fused_gate")
+        i = fn.index("_tf15_dir, _, _, _ = _tf_read(900)")
+        assert "tf_s" not in fn[i:i + 60]
+        assert "tf2_s" not in fn[i:i + 60]
+
+    def test_the_fifteen_is_held_through_a_blank(self):
+        """WITHOUT THE RIDE HOME the hold resets on every poll and
+        the fourth voter blanks at every touch of the candle's
+        own open -- which blocks the trade for the one reason the
+        panel would not be showing."""
+        from liqmap import fusedread as fr
+        kw = dict(ofi_dir="down", tick_dir="down", open_px=5010.0,
+                  high=5011.0, low=4998.0, close=4999.0,
+                  net_ofi=-4000, ofi_target=4000, prints=10000,
+                  tick_target=10000, settle_on=False, held_s=99.0,
+                  turn_on=False)
+        first = fr.state(tf15_dir="down", tf15_on=True, **kw)
+        assert first["held"]["tf15_dir"] == "down"
+        # The candle touches its open: the reading goes blank.
+        second = fr.state(tf15_dir="", tf15_on=True,
+                          prev=first["held"], **kw)
+        assert second["held"]["tf15_dir"] == "down"
+        assert second["entry"] == "down", second["why"]
+
+    def test_the_count_is_against_the_ofi_not_the_tick(self):
+        """A COUNT AGAINST THE TICK IS A DIFFERENT RULE wearing
+        the same number. On a pullback the two give 2 and 3."""
+        from liqmap import fusedread as fr
+        out = fr.state(ofi_dir="down", tick_dir="up", open_px=5000.0,
+                       high=5010.0, low=4998.0, close=5009.0,
+                       net_ofi=-4000, ofi_target=4000, prints=10000,
+                       tick_target=10000, settle_on=False,
+                       turn_on=True, tf15_dir="up", tf15_on=True)
+        f = out["four"]
+        assert f["want"] == "down"
+        agree_down = [r["dir"] for r in f["rows"]].count("down")
+        assert f["agreed"] == agree_down
+        assert f["agreed"] == 1, [r["dir"] for r in f["rows"]]
+
+    @pytest.mark.parametrize("turn_on,tf15_on", [
+        (False, True), (True, False), (False, False)])
+    def test_all_on_is_false_when_either_is_off(self, turn_on, tf15_on):
+        """THE PANEL MUST NOT CLAIM FOUR when it is running two.
+        That is a weaker rule in the same words."""
+        from liqmap import fusedread as fr
+        out = fr.state(ofi_dir="down", tick_dir="down", open_px=5010.0,
+                       high=5011.0, low=4998.0, close=4999.0,
+                       net_ofi=-4000, ofi_target=4000, prints=10000,
+                       tick_target=10000, settle_on=False,
+                       turn_on=turn_on, tf15_dir="down",
+                       tf15_on=tf15_on)
+        assert out["four"]["all_on"] is False
+
+    def test_all_on_is_true_only_with_both(self):
+        from liqmap import fusedread as fr
+        out = fr.state(ofi_dir="down", tick_dir="down", open_px=5010.0,
+                       high=5011.0, low=4998.0, close=4999.0,
+                       net_ofi=-4000, ofi_target=4000, prints=10000,
+                       tick_target=10000, settle_on=False,
+                       turn_on=True, tf15_dir="down", tf15_on=True)
+        assert out["four"]["all_on"] is True

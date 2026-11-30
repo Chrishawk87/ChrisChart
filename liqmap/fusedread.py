@@ -683,6 +683,43 @@ def settled(net_ofi: float, ofi_target: float,
     return True, ""
 
 
+def two_row(ofi_dir: str, tick_dir: str) -> dict:
+    """What the two chart rows add up to, in Chris's words.
+
+    Chris: "instead of it the fused saying settling when the ofI
+    is down and the inner tick id down as well that will be
+    considered a sell continuation and if the OFI is down and tick
+    is up that is considered a sell pullback vise versa for the
+    buy".
+
+    THE OFI NAMES THE SIDE. It is the slower of the two and the
+    one he treats as the trend; the tick is what runs with it or
+    against it. So the OFI being down makes this a SELL whatever
+    the tick is doing, and the tick decides only whether the sell
+    is a continuation or a pullback.
+
+    A PULLBACK IS NAMED, NOT TRADED. It is the two rows
+    disagreeing -- the state this rule has always refused -- and
+    naming it changes nothing about that. What it changes is that
+    the panel says which way the pullback is against instead of
+    saying "apart", which is the same fact with the useful half
+    left out.
+
+    NO SETTLING IN HERE. Both rows are colours of candles on
+    screen; there is no stretch where they have not arrived yet.
+    """
+    if ofi_dir not in SIDES:
+        return {"side": "", "kind": "", "name": ""}
+    way = "buy" if ofi_dir == "up" else "sell"
+    if tick_dir not in SIDES:
+        # THE OFI ALONE IS NOT A STATE. One chart with no candle
+        # on it is a missing reading, and a name built on half the
+        # evidence reads exactly like one built on all of it.
+        return {"side": ofi_dir, "kind": "", "name": ""}
+    kind = "continuation" if tick_dir == ofi_dir else "pullback"
+    return {"side": ofi_dir, "kind": kind, "name": f"{way} {kind}"}
+
+
 def _say(where: str, ofi_dir: str, tick_dir: str) -> str:
     """One sentence about the two candles, and no numbers in it.
 
@@ -691,11 +728,17 @@ def _say(where: str, ofi_dir: str, tick_dir: str) -> str:
     """
     if where == "settling":
         return "settling -- not enough of this bar yet"
+    nm = two_row(ofi_dir, tick_dir)["name"]
     if where == "together":
         return (f"the OFI candle is {ofi_dir} and the tick candle "
+                f"is {tick_dir} -- a {nm}" if nm else
+                f"the OFI candle is {ofi_dir} and the tick candle "
                 f"is {tick_dir} -- they agree")
     if where == "apart":
         return (f"the OFI candle is {ofi_dir} and the tick candle "
+                f"is {tick_dir} -- a {nm}, so no trade: the tick "
+                "is running against the OFI" if nm else
+                f"the OFI candle is {ofi_dir} and the tick candle "
                 f"is {tick_dir} -- they disagree, and the chart "
                 "greys this bar")
     if ofi_dir not in SIDES:
@@ -742,7 +785,25 @@ def read(ofi_dir: str = "", tick_dir: str = "",
          # chart he was looking at was UP. A row sourced from a
          # chart has to follow that chart, including when the chart
          # says neither.
-         hold_legs: bool = True) -> dict:
+         hold_legs: bool = True,
+         # WHETHER THERE IS ANYTHING TO SETTLE.
+         #
+         # The settle gate holds the rule off until enough of the
+         # FUSED BAR has arrived, because its two legs are
+         # fractions of that bar's targets and both read noise
+         # when the bar is young.
+         #
+         # Rows sourced from two charts have no such stretch. Each
+         # is the colour of a candle already on the screen, and it
+         # says something from its first print. Chris, naming the
+         # four states he wants instead: "instead of it the fused
+         # saying settling". So the caller turns this off on that
+         # path and the state is never reported there.
+         #
+         # IT ALSO SILENCES THE SETTLE EXIT. A rule that cannot
+         # enter the settling state must not be able to exit on
+         # leaving it, or every new bar closes the trade.
+         settle_on: bool = True) -> dict:
     """The whole reading of one forming fused bar.
 
     `where` is the headline and it is one of:
@@ -802,6 +863,12 @@ def read(ofi_dir: str = "", tick_dir: str = "",
                     == float(bar_ts or 0.0))
     ok, settle_why = settled(net_ofi, ofi_target, prints,
                              tick_target, min_settle)
+    # NOTHING TO SETTLE WHEN THE ROWS ARE CHART COLOURS. Forced
+    # rather than branched on below, so every reader of `settled`
+    # -- the state ladder, the exit, the panel -- sees one answer
+    # instead of three places each deciding again.
+    if not settle_on:
+        ok, settle_why = True, ""
     if same_bar and hold_legs:
         # HELD THROUGH A TIE. A candle sitting exactly on its open
         # for an instant has not turned, and an absence must never
@@ -937,6 +1004,13 @@ def read(ofi_dir: str = "", tick_dir: str = "",
         # been doing since `7d961a9`.
         "bounce_on": bool(bounce_on),
         "legs": legs(net_ofi, ofi_target, prints, tick_target),
+        # THE FOUR STATES, NAMED. Chris reads the pair as a buy or
+        # a sell off the OFI, continuing or pulling back by the
+        # tick. Carried whole rather than as a string so the panel
+        # can colour the side and the rule can read the kind
+        # without parsing a sentence.
+        "two_row": two_row(ofi_dir, tick_dir),
+        "settle_on": bool(settle_on),
         "say": _say(where, ofi_dir, tick_dir),
         # WHAT THE NEXT READING NEEDS BACK. A field dropped from
         # here does not error -- it silently resets that part of the
@@ -961,7 +1035,24 @@ def entry_side(where: str, side: str,
                tf_dir: str = "", tf_on: bool = False,
                tf_name: str = "5m",
                tf2_dir: str = "", tf2_on: bool = False,
-               tf2_name: str = "15m") -> tuple[str, str]:
+               tf2_name: str = "15m",
+               # THE OTHER TWO OF THE FOUR. Chris: "all 4 must
+               # agree on the auto trader before any trade is
+               # taken 15 minute, turning, inner tick, outer OFI".
+               #
+               # The inner tick and the outer OFI are already the
+               # whole of `where == "together"`. These are the two
+               # that were being drawn and not counted.
+               #
+               # THE 15-MINUTE IS ITS OWN VOTER, not one of the
+               # two dials. He named it as part of the rule, so it
+               # has to hold whatever those dials are set to --
+               # they are extra filters on top and stay exactly as
+               # they were. A dial also set to 15m asks the same
+               # question twice and gets the same answer.
+               turn_dir: str = "", turn_on: bool = False,
+               tf15_dir: str = "",
+               tf15_on: bool = False) -> tuple[str, str]:
     """The side this bar is offering, and why not.
 
     Chris: "the auto trader will then trade the direction that is
@@ -1020,6 +1111,30 @@ def entry_side(where: str, side: str,
             return "", f"the {nm} candle has no direction yet"
         if d != side:
             return "", (f"the {nm} candle is {d} against a "
+                        f"{side} entry")
+    # THE 15-MINUTE AND THE TURNING, THE OTHER HALF OF THE FOUR.
+    #
+    # BLANK BLOCKS, and that is a choice Chris made when asked:
+    # the turning row starts blank at each new candle, and
+    # treating that as "no objection" would make a four-way rule a
+    # three-way one for the first part of every bar. Same rule the
+    # two dials above already use.
+    #
+    # CHECKED LAST so the reason names what actually refused. A
+    # rule that blames the wrong leg is worse than one that says
+    # nothing, because it sends you to tune a control that was
+    # never in the way.
+    if tf15_on:
+        if tf15_dir not in SIDES:
+            return "", "the 15m candle has no direction yet"
+        if tf15_dir != side:
+            return "", (f"the 15m candle is {tf15_dir} against a "
+                        f"{side} entry")
+    if turn_on:
+        if turn_dir not in SIDES:
+            return "", "the turning row has no direction yet"
+        if turn_dir != side:
+            return "", (f"price is turning {turn_dir} against a "
                         f"{side} entry")
     return side, ""
 
@@ -1147,7 +1262,14 @@ def state(ofi_dir: str = "", tick_dir: str = "",
           # module never fetches anything. ON THE END.
           tf_body: float = 0.0, tf_travel: float = 0.0,
           tf2_body: float = 0.0, tf2_travel: float = 0.0,
-          hold_legs: bool = True) -> dict:
+          hold_legs: bool = True,
+          # THE FOURTH VOTER, AND THE SETTLE SWITCH. Chris: "all 4
+          # must agree on the auto trader before any trade is
+          # taken 15 minute, turning, inner tick, outer OFI". ON
+          # THE END, like everything else added here.
+          turn_on: bool = False,
+          tf15_dir: str = "", tf15_on: bool = False,
+          settle_on: bool = True) -> dict:
     """The reading and the rule's verdict on it, from one place.
 
     ONE READING, NOT TWO. The panel is handed what the rule decided
@@ -1180,12 +1302,22 @@ def state(ofi_dir: str = "", tick_dir: str = "",
                min_settle=min_settle, bar_ts=bar_ts,
                tradeable=tradeable, prev=prev,
                turn_ticks=turn_ticks, bounce_on=bounce_on,
-               hold_legs=hold_legs)
+               hold_legs=hold_legs, settle_on=settle_on)
+    # THE TURNING ROW'S OWN DIRECTION, taken from the reading that
+    # just produced it rather than recomputed. The panel draws
+    # this number; the rule now votes on it; they must be one
+    # value or the row will say UP beside a refusal that blames
+    # the turning.
+    _turn_dir = str((out.get("turning") or {}).get("dir") or "")
+    tf15_dir = hold_dir(str(tf15_dir or ""),
+                        str(_p.get("tf15_dir") or ""))
     side, why = entry_side(out["where"], out["side"],
                            held_s=held_s, min_hold_s=min_hold_s,
                            tf_dir=tf_dir, tf_on=tf_on,
                            tf_name=tf_name, tf2_dir=tf2_dir,
-                           tf2_on=tf2_on, tf2_name=tf2_name)
+                           tf2_on=tf2_on, tf2_name=tf2_name,
+                           turn_dir=_turn_dir, turn_on=turn_on,
+                           tf15_dir=tf15_dir, tf15_on=tf15_on)
     ready = not (held_s is not None and min_hold_s > 0
                  and held_s < min_hold_s)
     return {**out,
@@ -1195,7 +1327,14 @@ def state(ofi_dir: str = "", tick_dir: str = "",
             # exactly the bug this fixes, with nothing to show for
             # it but a filter that refuses entries at random.
             "held": {**(out.get("held") or {}),
-                     "tf_dir": tf_dir, "tf2_dir": tf2_dir},
+                     "tf_dir": tf_dir, "tf2_dir": tf2_dir,
+                     # THE 15-MINUTE RIDES HOME TOO. Without it
+                     # the hold resets on every poll and the
+                     # fourth voter blanks at every touch of the
+                     # candle's open -- which blocks the trade,
+                     # silently, for the one reason the panel
+                     # would not be showing.
+                     "tf15_dir": tf15_dir},
             "entry": side,
             "why": why,
             "held_s": (None if held_s is None else float(held_s)),
@@ -1238,4 +1377,47 @@ def state(ofi_dir: str = "", tick_dir: str = "",
                     # numbers to read and neither gates anything.
                     "left_s": None,
                     "decides": bool(tf2_on)},
+            # THE TURNING ROW NOW DECIDES, when it is switched on.
+            # `read` cannot know that -- it has no switch -- so
+            # the flag is set here, where the vote is actually
+            # cast. A row drawn as "shown only" while it blocks
+            # entries is the worst version of this panel.
+            "turning": {**(out.get("turning") or {}),
+                        "decides": bool(turn_on)},
+            # THE FOUR, AND WHICH OF THEM AGREE.
+            #
+            # Chris: "all 4 must agree on the auto trader before
+            # any trade is taken 15 minute, turning, inner tick,
+            # outer OFI". Drawn as four rows against one side so
+            # that "no trade" is never a bare refusal -- you can
+            # see which one is the odd one out and whether it is
+            # blank or actually opposed, which are different
+            # problems with different fixes.
+            #
+            # NAMED OFF THE OFI. It is the side the rule would
+            # take; the other three either back it or do not.
+            "four": {
+                "want": str(out["ofi_dir"] or ""),
+                "name": (out.get("two_row") or {}).get("name") or "",
+                "rows": [
+                    {"name": "outer OFI",
+                     "dir": str(out["ofi_dir"] or ""),
+                     "on": True},
+                    {"name": "inner tick",
+                     "dir": str(out["tick_dir"] or ""),
+                     "on": True},
+                    {"name": "15m", "dir": str(tf15_dir or ""),
+                     "on": bool(tf15_on)},
+                    {"name": "turning", "dir": str(_turn_dir or ""),
+                     "on": bool(turn_on)},
+                ],
+                "agreed": sum(
+                    1 for d in (out["ofi_dir"], out["tick_dir"],
+                                tf15_dir, _turn_dir)
+                    if d in SIDES and d == out["ofi_dir"]),
+                "of": 4,
+                # ALL FOUR ARE ACTUALLY REQUIRED, or this is a
+                # weaker rule wearing the same words. Off means
+                # the panel must stop claiming four.
+                "all_on": bool(tf15_on and turn_on)},
             "bar_ts": float(bar_ts or 0.0)}

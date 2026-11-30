@@ -8083,6 +8083,16 @@ def create_app() -> FastAPI:
         # function and a second spelling of it is a second chance
         # to be wrong about which candle is which.
         _tf2_dir, _tf2_name, _, _tf2_bar = _tf_read(tf2_s)
+        # THE 15-MINUTE, READ IN ITS OWN RIGHT.
+        #
+        # Chris: "all 4 must agree on the auto trader before any
+        # trade is taken 15 minute, turning, inner tick, outer
+        # OFI". He trades a 15-minute candle, so it is part of the
+        # RULE, not one of the two filter dials -- it has to hold
+        # whatever those are set to. Read through the same
+        # `_tf_read` the dials use, so the number the rule votes
+        # on and the candle the chart draws are one reading.
+        _tf15_dir, _, _, _ = _tf_read(900)
 
         def _strength(bar, raw, key):
             """How strong this filter's move is, as two numbers.
@@ -8368,6 +8378,16 @@ def create_app() -> FastAPI:
             # agrees with the book and price". The same reader the
             # other strategies use, so the row on this panel and
             # the candle on the chart are one number.
+            # THE FOUR-WAY RULE. The outer OFI and the inner
+            # tick are the two rows; these are the other two.
+            # Turning only votes when the rows come from the two
+            # charts -- on the fused bar's own legs it is the same
+            # bar's price read a third way, which is not a fourth
+            # source.
+            turn_on=bool(src), tf15_dir=_tf15_dir,
+            tf15_on=bool(src),
+            # NOTHING TO SETTLE WHEN THE ROWS ARE CHART COLOURS.
+            settle_on=not bool(src),
             tf_dir=_tf_dir, tf_on=bool(tf_s), tf_name=_tf_name or "5m",
             tf_left_s=_tf_left,
             tf2_dir=_tf2_dir, tf2_on=bool(tf2_s),
@@ -18554,13 +18574,42 @@ function paintFusedGate(FG) {
      book has not changed its mind, price has. */
   const edge = 'border-left:3px solid var(--'
     + (FG.where === 'settling' ? 'line'
+        : (FG.two_row || {}).side === 'down' ? 'down'
+        : (FG.two_row || {}).side === 'up' ? 'up'
         : FG.where === 'together'
         ? (FG.ofi_dir === 'down' ? 'down' : 'up')
         : 'line')
     + ');padding:6px 0 6px 10px';
 
+  /* THE FOUR STATES, IN HIS WORDS. Chris: "instead of it the
+     fused saying settling when the ofI is down and the inner tick
+     id down as well that will be considered a sell continuation
+     and if the OFI is down and tick is up that is considered a
+     sell pullback vise versa for the buy".
+
+     THE OFI NAMES THE SIDE and the tick says continuation or
+     pullback, so the colour follows the OFI in both -- a pullback
+     against a down OFI is still a sell setup, it is just not one
+     that trades. Painting it neutral would hide which way the
+     pullback is against, which is the half he asked for.
+
+     SETTLING STILL EXISTS on the fused bar's own legs, where
+     there really is a stretch before the bar can be read. It
+     cannot occur when the rows are chart colours. */
+  const TR = FG.two_row || {};
   const word = FG.where === 'settling'
       ? '<b style="color:var(--dim)">SETTLING</b>'
+    : TR.name
+      ? '<b class="' + (TR.side === 'down' ? 'short' : 'long') + '">'
+        + esc(TR.name).toUpperCase() + '</b>'
+        + (TR.kind === 'pullback'
+            ? ' <span class="thin">the tick is running against '
+              + 'the OFI &mdash; named, never traded</span>'
+            : '')
+    /* THE OLD WORDING, FOR A PAYLOAD WITHOUT THE NAME. Every live
+       reading carries `two_row`, but a stale cached page or an
+       older caller must not fall all the way through to NOTHING
+       SETTLED -- that is a different state and reads as a bug. */
     : FG.where === 'together'
       ? '<b class="' + (FG.ofi_dir === 'down' ? 'short' : 'long') + '">'
         + 'BOTH ' + esc(FG.ofi_dir || '').toUpperCase()
@@ -18588,6 +18637,12 @@ function paintFusedGate(FG) {
        waits 30 ticks before it says down". This answers the other
        question, beside it rather than instead of it, and nothing
        trades on it. */
+    /* IT VOTES NOW. Chris: "all 4 must agree on the auto trader
+       before any trade is taken 15 minute, turning, inner tick,
+       outer OFI". The row used to be marked shown-only and said
+       so in the sentence below; a row that blocks entries while
+       the panel calls it decoration is the worst version of this
+       box, and it has been that twice. */
     + leg('turning', (FG.turning || {}).dir)
     + ((FG.tf && FG.tf.on)
         ? leg(esc(FG.tf.name || 'tf') + ' candle', FG.tf.dir)
@@ -18704,12 +18759,27 @@ function paintFusedGate(FG) {
           + ' &middot; this leg has carried <b>'
           + Number((FG.turning || {}).travel || 0).toFixed(0)
           + ' ticks</b>'
-          + ' &mdash; <b style="color:var(--dim)">shown only</b>, '
-          + 'the rule reads the inner candle</div>'
+          /* IT DECIDES OR IT DOES NOT, AND THE LINE SAYS WHICH.
+             This said "shown only" unconditionally. Now the row
+             is one of the four that must agree, and a row that
+             blocks entries while calling itself decoration is
+             how a rule becomes impossible to debug from the
+             screen. */
+          + ((FG.turning || {}).decides
+              ? ' &mdash; <b>one of the four</b>, it has to agree '
+                + 'to open'
+              : ' &mdash; <b style="color:var(--dim)">shown only</b>, '
+                + 'the rule reads the inner candle')
+          + '</div>'
         : '<div class="thin">turning has no direction yet &mdash; '
           + 'price has not travelled '
           + Number((FG.turning || {}).band || 0).toFixed(0)
-          + ' ticks off this candle&rsquo;s open</div>')
+          + ' ticks off this candle&rsquo;s open'
+          + ((FG.turning || {}).decides
+              ? ' &mdash; <b>it has to agree to open</b>, so '
+                + 'nothing trades until it does'
+              : '')
+          + '</div>')
     /* THE READER'S CALL. Chris: "a agent that can read the fused
        bar section like a human only whats there ... make a
        calculated decision while reading actual price plus what the
@@ -18739,6 +18809,25 @@ function paintFusedGate(FG) {
                 + 'settle and the agreement to hold 5s, this does '
                 + 'not</div>'
               : '')
+          + '</div>'
+        : '')
+    /* THE FOUR, AND WHICH ONE IS IN THE WAY.
+       "No trade" on its own sends you to tune whichever control
+       you happened to be looking at. This names the odd one out,
+       and says whether it is blank or actually opposed -- two
+       different problems, and only one of them is waiting. */
+    + ((FG.four && FG.four.all_on && FG.four.want)
+        ? '<div class="thin">all four must agree to open &mdash; '
+          + Number(FG.four.agreed || 0) + ' of 4 with the '
+          + esc(FG.four.want).toUpperCase() + ' &middot; '
+          + (FG.four.rows || []).map(function (r) {
+              const ok = r.dir === FG.four.want;
+              return '<b class="' + (ok
+                  ? (FG.four.want === 'down' ? 'short' : 'long')
+                  : '') + '"' + (ok ? '' : ' style="color:var(--dim)"')
+                + '>' + esc(r.name) + ' '
+                + esc(r.dir || 'blank').toUpperCase() + '</b>';
+            }).join(' &middot; ')
           + '</div>'
         : '')
     /* WHERE THE TWO ROWS READ FROM. Two rows that look identical
