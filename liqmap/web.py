@@ -8083,6 +8083,92 @@ def create_app() -> FastAPI:
         except Exception as exc:                        # noqa: BLE001
             return _blank(f"{type(exc).__name__}")
 
+    def _cvd_now(rt_) -> dict:
+        """BOTH CVDs, AS ONE ROW, AND ONLY WHEN THEY AGREE.
+
+        Chris, asked which of the two should feed it: "what if we
+        did both but as a single row and show when they both
+        actually agree".
+
+        THE ENGINE ALREADY DECIDES THIS. `CVDCross` has been
+        running on the tape all along and its `side` is exactly
+        that rule, written once:
+
+            side = book_dir if (book_dir == tape_dir
+                                and book_dir != FLAT) else FLAT
+
+        So nothing is recomputed here. A second implementation of
+        an agreement rule is a second chance to disagree with the
+        chart that draws the same two lines, and this engine has
+        made that mistake with the 5-minute cell, the OFI bar and
+        the fused rows already.
+
+        THE TWO LINES ARE DIFFERENT MEASUREMENTS, which is the
+        whole reason their agreement is worth anything:
+
+            BOOK CVD  net size added or pulled at the inside
+                      quotes. It leads -- and it is intent that
+                      can still be withdrawn.
+
+            TAPE CVD  aggressor-signed volume, smoothed on
+                      elapsed seconds rather than per trade.
+                      Size that printed and cannot be taken back.
+                      Chris: "CVD tells you aggressive funds are
+                      actually following through."
+
+        EACH IS CARRIED BESIDE THE VERDICT. A blank row that will
+        not say which half disagreed is the state he has objected
+        to every time it has appeared, and here a blank is the
+        COMMON case -- two independent readings agree less than
+        half the time, by construction.
+
+        SHOWN ONLY. The rule stays four-way; this reads beside the
+        intent line while he watches it, which is how the turning
+        row came in and the only way either earns a vote.
+        """
+        blank = {"dir": "", "book": "", "tape": "", "agree": False,
+                 "held_s": 0.0, "flips": 0, "book_z": 0.0,
+                 "tape_z": 0.0, "why": ""}
+        try:
+            svc = getattr(rt_, "ofi", None)
+            tape = getattr(svc, "tape", None) if svc else None
+            eng = getattr(tape, "cvdcross", None) if tape else None
+            if eng is None:
+                return {**blank, "why": "no CVD engine is running"}
+            r = eng.snapshot()
+            if r is None:
+                return {**blank, "why": "no reading yet"}
+            bk = str(getattr(r, "book_dir", "") or "")
+            tp = str(getattr(r, "tape_dir", "") or "")
+            # "flat" IS THE ENGINE'S WORD FOR NO SIDE. Carried
+            # through as-is rather than blanked, so the line below
+            # can say "book is flat" instead of leaving a gap that
+            # reads as a missing reading.
+            side = str(getattr(r, "side", "") or "")
+            why = ""
+            if side in ("", "flat"):
+                if bk in ("", "flat") and tp in ("", "flat"):
+                    why = "neither line has a side yet"
+                elif bk in ("", "flat"):
+                    why = f"the book is flat, the tape is {tp}"
+                elif tp in ("", "flat"):
+                    why = f"the tape is flat, the book is {bk}"
+                else:
+                    why = f"the book is {bk} and the tape is {tp}"
+            return {"dir": ("" if side in ("", "flat") else side),
+                    "book": bk, "tape": tp,
+                    "agree": bool(getattr(r, "agree", False)),
+                    "held_s": round(float(
+                        getattr(r, "held_s", 0.0) or 0.0), 1),
+                    "flips": int(getattr(r, "flips", 0) or 0),
+                    "book_z": round(float(
+                        getattr(r, "book_z", 0.0) or 0.0), 2),
+                    "tape_z": round(float(
+                        getattr(r, "tape_z", 0.0) or 0.0), 2),
+                    "why": why}
+        except Exception as exc:                        # noqa: BLE001
+            return {**blank, "why": f"{type(exc).__name__}"}
+
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
                     bounce: float | None = None,
                     held_s: float | None = None,
@@ -8215,6 +8301,10 @@ def create_app() -> FastAPI:
         # the same candle that is already the fourth voter, so the
         # two rows cannot be describing different bars.
         _intent = _intent_now(rt_, "15m")
+        # BOTH CVDs AS ONE ROW, from the engine already running on
+        # the tape. His ask: "what if we did both but as a single
+        # row and show when they both actually agree".
+        _cvd = _cvd_now(rt_)
 
         def _strength(bar, raw, key):
             """How strong this filter's move is, as two numbers.
@@ -8316,7 +8406,7 @@ def create_app() -> FastAPI:
                     "two_row": {"side": "", "kind": "", "name": ""},
                     "four": {"want": "", "name": "", "rows": [],
                              "agreed": 0, "of": 4, "all_on": False},
-                    "intent": _intent,
+                    "intent": _intent, "cvd": _cvd,
                     "bar_ts": 0.0, "decides": True}
 
         svc = getattr(rt_, "ofi", None)
@@ -8595,6 +8685,7 @@ def create_app() -> FastAPI:
                 # live trades, which is how the turning row came
                 # in and the only way either of them earns a vote.
                 "intent": _intent,
+                "cvd": _cvd,
                 "open": float(cur.open or 0.0),
                 "high": float(cur.high or 0.0),
                 "low": float(cur.low or 0.0),
@@ -18800,6 +18891,14 @@ function paintFusedGate(FG) {
        and then a trade it would have argued against looks like
        the panel agreeing. */
     + leg('intent', (FG.intent || {}).dir)
+    /* BOTH CVDs IN ONE ROW. His ask: "what if we did both but as
+       a single row and show when they both actually agree". The
+       row carries a side only while the book line and the tape
+       line point the same way; each of them is named underneath,
+       because a blank here is the COMMON case and a blank that
+       will not say which half disagreed is the state he has
+       objected to every time it has appeared. */
+    + leg('cvd', (FG.cvd || {}).dir)
     + ((FG.tf && FG.tf.on)
         ? leg(esc(FG.tf.name || 'tf') + ' candle', FG.tf.dir)
         : '')
@@ -19013,6 +19112,32 @@ function paintFusedGate(FG) {
           + '<b style="color:var(--dim)">not in this reading</b> '
           + '<span class="thin">the server did not send it &mdash; '
           + 'this build is older than the intent row</span></div>')
+    /* THE TWO CVD LINES, AND WHY THE ROW IS BLANK WHEN IT IS.
+       Two independent measurements agree less than half the time
+       by construction -- that is what makes their agreement worth
+       anything, and it is also why the blank needs a sentence
+       rather than being left to look like a missing reading. */
+    + (FG.cvd
+        ? '<div class="thin">CVD &mdash; '
+          + (FG.cvd.dir
+              ? '<b class="' + (FG.cvd.dir === 'down' ? 'short' : 'long')
+                + '">BOTH ' + esc(FG.cvd.dir).toUpperCase() + '</b>'
+                + ' <span class="thin">book and tape together for '
+                + Number(FG.cvd.held_s || 0).toFixed(0) + 's</span>'
+              : '<b style="color:var(--dim)">no agreement</b> '
+                + '<span class="thin">' + esc(FG.cvd.why || '')
+                + '</span>')
+          + ' <span class="thin">&middot; book '
+          + Number(FG.cvd.book_z || 0).toFixed(1) + '&sigma;'
+          + ' &middot; tape ' + Number(FG.cvd.tape_z || 0).toFixed(1)
+          + '&sigma;'
+          + (Number(FG.cvd.flips || 0)
+              ? ' &middot; ' + Number(FG.cvd.flips) + ' flips' : '')
+          + '</span>'
+          + ' &mdash; <b style="color:var(--dim)">shown only</b>, '
+          + 'the rule does not read it'
+          + '</div>'
+        : '')
     /* THE FOUR, AND WHICH ONE IS IN THE WAY.
        "No trade" on its own sends you to tune whichever control
        you happened to be looking at. This names the odd one out,
