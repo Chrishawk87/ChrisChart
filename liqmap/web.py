@@ -7984,13 +7984,30 @@ def create_app() -> FastAPI:
         enough to look right and is not his indicator. The module
         says why at length; this function only finds the closes.
 
-        THE FORMING CANDLE IS INCLUDED, which is what TradingView
-        draws: the line moves with the bar in progress rather than
-        stepping once every fifteen minutes.
+        IT READS INTRABAR, WHICH IS THE POINT. Chris: "the way
+        it worked on trading view was intrabar the intent was
+        read immediately not after a set number of bar closes".
 
-        NO READING IS A WORD, NOT A GUESS. The line is `na` in
-        Pine until it has enough bars behind it, and that comes
-        back here as no direction with the count still needed.
+        The forming candle is included, so the newest line value
+        moves on every print and is compared against the last
+        CLOSED bar's value -- which is exactly `core_line >
+        core_line[1]` on a live bar in Pine. The word can flip
+        from UP to DOWN several times inside one fifteen-minute
+        candle, with nothing closing, and that is correct.
+
+        AND IT READS FROM THE FIRST SECOND. The eight bars the
+        EMA needs are HISTORY, not a waiting period: on
+        TradingView the chart already had thousands of bars
+        behind it, so the line was live the moment it loaded and
+        he never saw Pine's gray warm-up.
+
+        Two things fill that history here -- the Databento
+        historical seed at startup and the candles restored from
+        disk -- and if BOTH are missing or short, the stored
+        candles are read directly rather than leaving the row
+        blank for two hours of session. Same bars, same series,
+        no change to the math; the blank is then a genuinely
+        empty database and says so.
         """
         from . import intentline as _il
 
@@ -7998,7 +8015,8 @@ def create_app() -> FastAPI:
             out = dict(_il.read([]))
             out.update({"interval": str(interval),
                         "length": int(_il.LENGTH),
-                        "mult": float(_il.MULT), "why": why})
+                        "mult": float(_il.MULT), "why": why,
+                        "source": ""})
             return out
 
         try:
@@ -8006,22 +8024,61 @@ def create_app() -> FastAPI:
             tape = getattr(svc, "tape", None) if svc else None
             if tape is None:
                 return _blank("no tape is running")
-            rows = list(tape.history(interval, limit=int(limit)) or ())
-            closes = []
-            for r in rows:
-                try:
-                    c = float(getattr(r, "close", 0.0) or 0.0)
-                except (TypeError, ValueError):
-                    continue
-                # A ZERO CLOSE IS A HOLE, NOT A PRICE. Passing one
-                # through makes a delta the size of the whole
-                # market and the EMA carries it for dozens of bars.
-                if c > 0:
-                    closes.append(c)
+            def _closes(rows) -> list:
+                out_ = []
+                for r in rows or ():
+                    try:
+                        c = float(getattr(r, "close", 0.0) or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    # A ZERO CLOSE IS A HOLE, NOT A PRICE. Passing
+                    # one through makes a delta the size of the
+                    # whole market and the EMA carries it for
+                    # dozens of bars.
+                    if c > 0:
+                        out_.append(c)
+                return out_
+
+            closes = _closes(tape.history(interval, limit=int(limit)))
+            src = "the live builder"
+            # THE DISK, WHEN THE BUILDER IS STILL FILLING.
+            #
+            # A container that just started has a builder with a
+            # handful of bars in it, and the row would sit blank
+            # for two hours of session -- which reads as broken
+            # and is the one state Chris has objected to every
+            # time it has appeared. The stored candles are the
+            # SAME SERIES, already on disk, so this is more
+            # history rather than different history.
+            #
+            # THE LIVE ONES STILL WIN when there are enough.
+            # Stored bars end where the last flush ended; the
+            # builder has the bar in progress, and that is the
+            # one the whole reading moves on.
+            if len(closes) < _il.MIN_CLOSES:
+                rec = getattr(rt_, "_candlerec", None)
+                store = getattr(rec, "store", None) if rec else None
+                if store is not None:
+                    kept = _closes(store.recent(
+                        getattr(rec, "symbol", "ES"), str(interval),
+                        int(limit)))
+                    if len(kept) > len(closes):
+                        # The forming bar is not on disk; put it
+                        # back on the end when the builder had one.
+                        if closes and kept and closes[-1] != kept[-1]:
+                            kept = kept + [closes[-1]]
+                        closes = kept
+                        src = "the stored candles"
             out = dict(_il.read(closes))
             out.update({"interval": str(interval),
                         "length": int(_il.LENGTH),
-                        "mult": float(_il.MULT)})
+                        "mult": float(_il.MULT),
+                        # WHERE THE BARS CAME FROM. Two sources
+                        # that can disagree about how much history
+                        # exists is exactly the kind of thing that
+                        # has to be on the screen rather than
+                        # worked out from behaviour.
+                        "source": src})
             return out
         except Exception as exc:                        # noqa: BLE001
             return _blank(f"{type(exc).__name__}")
@@ -18915,7 +18972,13 @@ function paintFusedGate(FG) {
        sign and a sign with no size behind it cannot be told from
        a stuck reading -- which is exactly how the first turning
        row shipped broken and looked fine. */
-    + ((FG.intent && (FG.intent.dir || FG.intent.why))
+    /* DRAWN WHENEVER THE GATE IS. Chris: "its currently not
+       doing anything at all". A line that renders only when it
+       has something to say is indistinguishable, on the screen,
+       from a server that never sent the key -- and those are
+       opposite problems: one is missing history, the other is a
+       deploy that did not land. This says which. */
+    + (FG.intent
         ? '<div class="thin">intent line on the '
           + esc((FG.intent.interval || '15m')) + ' &mdash; '
           + (FG.intent.dir
@@ -18931,10 +18994,25 @@ function paintFusedGate(FG) {
               : '<b style="color:var(--dim)">no direction</b> '
                 + '<span class="thin">' + esc(FG.intent.why || '')
                 + '</span>')
+          /* HOW MUCH HISTORY IS BEHIND IT, AND FROM WHERE.
+             The word on the row moves every print; what cannot
+             be seen from the row is whether it is moving over
+             eight bars or eight hundred, and those are different
+             readings wearing the same colour. */
+          + (Number(FG.intent.n || 0)
+              ? ' <span class="thin">over ' + Number(FG.intent.n)
+                + ' candles'
+                + (FG.intent.source ? ' from ' + esc(FG.intent.source)
+                                    : '')
+                + '</span>'
+              : '')
           + ' &mdash; <b style="color:var(--dim)">shown only</b>, '
           + 'the rule does not read it'
           + '</div>'
-        : '')
+        : '<div class="thin">intent line &mdash; '
+          + '<b style="color:var(--dim)">not in this reading</b> '
+          + '<span class="thin">the server did not send it &mdash; '
+          + 'this build is older than the intent row</span></div>')
     /* THE FOUR, AND WHICH ONE IS IN THE WAY.
        "No trade" on its own sends you to tune whichever control
        you happened to be looking at. This names the odd one out,

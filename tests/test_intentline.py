@@ -271,15 +271,24 @@ class TestTheWordAndTheBlank:
         assert out["ready"] is True
         assert out["why"] == "the line has not moved"
 
-    def test_too_little_history_says_how_much_more(self):
+    def test_too_little_history_says_what_is_missing(self):
+        """NOT A WAITING PERIOD. Chris: "the intent was read
+        immediately not after a set number of bar closes". The
+        eight bars are HISTORY the line is measured over, and the
+        first wording read like a gate on bar closes -- which is
+        what sent him back to say so."""
         out = il.read([7000.0, 7000.25])
         assert out["dir"] == ""
         assert out["ready"] is False
-        assert "8 more candles" in out["why"]
+        assert "only 2 candles of history" in out["why"]
+        assert "measured over 8" in out["why"]
+        for gate in ("more candles before", "wait", "until"):
+            assert gate not in out["why"], \
+                f"the blank still reads as a gate: {out['why']}"
 
-    def test_one_more_candle_is_singular(self):
+    def test_it_counts_the_history_it_actually_has(self):
         out = il.read(walk(il.MIN_CLOSES - 1, 5))
-        assert "1 more candle " in out["why"], out["why"]
+        assert f"only {il.MIN_CLOSES - 1} candles" in out["why"]
 
     def test_the_move_is_carried_beside_the_word(self):
         """A SIGN WITH NO SIZE BEHIND IT cannot be told from a
@@ -434,3 +443,172 @@ class TestItReachesThePanel:
 
 
 from tests.test_stack_strip import page_js  # noqa: E402,F401
+
+
+class TestItReadsFromTheFirstSecond:
+    """Chris: "the way it worked on trading view was intrabar the
+    intent was read immediately not after a set number of bar
+    closes i want it to read the way it would normally just put
+    the results up or down on the intent space".
+
+    TWO SEPARATE CLAIMS, both pinned here.
+
+      1. IT MOVES INSIDE THE BAR. The newest line value is the
+         forming candle's, compared against the last CLOSED bar's
+         -- `core_line > core_line[1]` on a live bar. The word can
+         flip several times inside one fifteen-minute candle with
+         nothing closing.
+
+      2. IT DOES NOT WAIT FOR BAR CLOSES TO START. The eight bars
+         are history the line is measured over, not a warm-up
+         period, and on a series with history behind it the blank
+         never appears.
+    """
+
+    def test_the_word_flips_inside_one_forming_bar(self):
+        closed = walk(60, 11)
+        seen = []
+        for live in (closed[-1] + 2.0, closed[-1] + 0.25,
+                     closed[-1] - 1.0, closed[-1] - 4.0):
+            seen.append(il.read(closed + [live])["dir"])
+        assert "up" in seen and "down" in seen, seen
+        # NOTHING CLOSED between those readings. Every one of them
+        # is the same 60 closed bars with a different live price.
+
+    def test_every_print_moves_the_reading(self):
+        closed = walk(60, 12)
+        a = il.read(closed + [closed[-1]])
+        b = il.read(closed + [closed[-1] + 0.25])
+        assert a["line"] != b["line"]
+        assert b["move"] > a["move"]
+
+    def test_with_history_behind_it_there_is_never_a_blank(self):
+        """THE STATE HE OBJECTED TO, ABSENT. Over a long series
+        the only bars with no direction are the first few, which
+        on a chart with history are long past."""
+        px = walk(400, 13)
+        blanks = [i for i in range(il.MIN_CLOSES, len(px))
+                  if not il.read(px[:i + 1])["dir"]]
+        # A dead-flat bar is the only legitimate blank left, and a
+        # random walk makes few of them.
+        assert len(blanks) < len(px) * 0.12, len(blanks)
+
+    def test_the_first_reading_needs_history_not_time(self):
+        """HANDED 200 BARS AT ONCE it reads immediately -- there
+        is no notion of elapsed time in here at all."""
+        out = il.read(walk(200, 14))
+        assert out["ready"] is True
+        assert out["dir"] in ("up", "down")
+        assert out["n"] == 200
+
+
+class TestTheColdStartFallsBackToTheDisk:
+    @staticmethod
+    def _fn(name: str) -> str:
+        src = (SRC / "web.py").read_text()
+        i = src.index(f"    def {name}(")
+        return src[i:src.index("\n    def ", i + 10)]
+
+    def test_it_reads_the_store_when_the_builder_is_short(self):
+        """A CONTAINER THAT JUST STARTED has a builder with a
+        handful of bars, and the row would sit blank for two
+        hours of session -- the one state Chris has objected to
+        every time it has appeared."""
+        fn = self._fn("_intent_now")
+        assert "if len(closes) < _il.MIN_CLOSES:" in fn
+        assert 'getattr(rt_, "_candlerec", None)' in fn
+        assert "store.recent(" in fn
+
+    def test_the_live_bars_win_when_there_are_enough(self):
+        """STORED BARS END AT THE LAST FLUSH. The builder has the
+        bar in progress, and that is the one the whole reading
+        moves on -- so the disk is a fallback, never a
+        replacement."""
+        fn = self._fn("_intent_now")
+        i = fn.index("if len(closes) < _il.MIN_CLOSES:")
+        j = fn.index("closes = kept", i)
+        assert "if len(kept) > len(closes):" in fn[i:j]
+
+    def test_the_forming_bar_is_put_back_on_the_end(self):
+        """The disk has no bar in progress. Dropping it would
+        make the reading step once every fifteen minutes, which
+        is the exact thing he said it must not do."""
+        fn = self._fn("_intent_now")
+        assert "kept = kept + [closes[-1]]" in fn
+
+    def test_the_panel_says_which_source_it_used(self):
+        fn = self._fn("_intent_now")
+        assert '"source": src' in fn
+        src = (SRC / "web.py").read_text()
+        i = src.index("function paintFusedGate(")
+        js = src[i:src.index("\nfunction ", i + 10)]
+        assert "FG.intent.source" in js
+        assert "FG.intent.n" in js
+
+    def test_the_blank_path_carries_the_key_too(self):
+        """ONE SHAPE EITHER WAY."""
+        fn = self._fn("_intent_now")
+        i = fn.index("def _blank(")
+        assert '"source": ""' in fn[i:fn.index("try:", i)]
+
+    def test_the_depth_renders(self, page_js):
+        from tests.test_stack_strip import run_js
+        from tests.test_fused_gate import TestThePanelActuallyRenders
+
+        html = run_js(page_js, "fusedGate",
+                      {**TestThePanelActuallyRenders.BAR,
+                       "tick_dir": "up", "ofi_dir": "up",
+                       "where": "together", "agree": True, "side": "up",
+                       "turning": {"dir": "up", "ticks_off": 3.0,
+                                   "travel": 6.0, "band": 4.0,
+                                   "decides": True},
+                       "intent": {"dir": "up", "line": 7301.25,
+                                  "prev": 7300.5, "move": 0.75,
+                                  "ready": True, "n": 192,
+                                  "why": "", "interval": "15m",
+                                  "length": 8, "mult": 2.0,
+                                  "source": "the live builder"}})
+        assert "over 192 candles" in html
+        assert "from the live builder" in html
+
+    def test_an_old_server_says_so_instead_of_vanishing(self, page_js):
+        """Chris: "its currently not doing anything at all". A
+        line that renders only when it has something to say looks
+        exactly like a server that never sent the key -- and
+        those are opposite problems. Missing history is a cold
+        start; a missing key is a deploy that did not land."""
+        from tests.test_stack_strip import run_js
+        from tests.test_fused_gate import TestThePanelActuallyRenders
+
+        html = run_js(page_js, "fusedGate",
+                      {**TestThePanelActuallyRenders.BAR,
+                       "tick_dir": "up", "ofi_dir": "up",
+                       "where": "together", "agree": True, "side": "up",
+                       "turning": {"dir": "up", "ticks_off": 3.0,
+                                   "travel": 6.0, "band": 4.0,
+                                   "decides": True}})
+        assert "not in this reading" in html
+        assert "older than the intent row" in html
+
+    def test_a_blank_with_history_blames_the_history(self, page_js):
+        """THE OTHER HALF OF THE SAME QUESTION. The key is there
+        and the line has no direction -- that is bars, not a
+        build."""
+        from tests.test_stack_strip import run_js
+        from tests.test_fused_gate import TestThePanelActuallyRenders
+
+        html = run_js(page_js, "fusedGate",
+                      {**TestThePanelActuallyRenders.BAR,
+                       "tick_dir": "up", "ofi_dir": "up",
+                       "where": "together", "agree": True, "side": "up",
+                       "turning": {"dir": "up", "ticks_off": 3.0,
+                                   "travel": 6.0, "band": 4.0,
+                                   "decides": True},
+                       "intent": {"dir": "", "line": None, "prev": None,
+                                  "move": 0.0, "ready": False, "n": 3,
+                                  "why": "only 3 candles of history "
+                                         "-- the line is measured over 8",
+                                  "interval": "15m", "length": 8,
+                                  "mult": 2.0, "source": ""}})
+        assert "only 3 candles of history" in html
+        assert "not in this reading" not in html

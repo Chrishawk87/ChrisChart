@@ -160,9 +160,17 @@ def read(closes: list[float], length: int = LENGTH,
         need = max(0, MIN_CLOSES - len(closes or []))
         return {"dir": "", "line": None, "prev": None, "move": 0.0,
                 "ready": False, "n": len(closes or []),
-                "why": (f"{need} more candle{'' if need == 1 else 's'}"
-                        " before the line has a direction" if need
-                        else "not enough history yet for the line")}
+                # NOT A WAITING PERIOD. Chris: "the intent was
+                # read immediately not after a set number of bar
+                # closes". He is right, and the first wording here
+                # read like a gate -- the eight bars are HISTORY
+                # the line is measured over, and on a chart with
+                # history behind it this state never appears. So
+                # the sentence says what is actually missing.
+                "why": (f"only {len(closes or [])} candles of history "
+                        f"-- the line is measured over {LENGTH}"
+                        if need else
+                        "no usable candles behind this reading")}
     move = now - was
     return {"dir": "up" if move > 0 else "down" if move < 0 else "",
             "line": round(now, 4),
