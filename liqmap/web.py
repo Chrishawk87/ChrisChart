@@ -8296,6 +8296,21 @@ def create_app() -> FastAPI:
         # `_tf_read` the dials use, so the number the rule votes
         # on and the candle the chart draws are one reading.
         _tf15_dir, _, _, _ = _tf_read(900)
+        # THE HOURLY, AS THE BOUNCE CHECK.
+        #
+        # Chris: "i just need to know that when a direction is
+        # selected its in the direction everything else is saying
+        # instead of taking trades on bounces". Every voter the
+        # rule has is intrabar or near it, so a sharp retrace can
+        # line all four up inside a larger move going the other
+        # way. An hourly candle cannot be flipped by a 15-minute
+        # retrace, which is the whole reason it is this one.
+        #
+        # Through the SAME `_tf_read` the dials use, so the candle
+        # the check reads and the candle the chart draws are one
+        # reading. Seeded with 200 hours at startup, so it has a
+        # direction from the first second.
+        _h1_dir, _h1_name, _, _ = _tf_read(3600)
         # THE INTENT LINE, ON THE CANDLES HE TRADES. His choice
         # when asked which series feeds it: "The 15m you trade" --
         # the same candle that is already the fourth voter, so the
@@ -8407,6 +8422,11 @@ def create_app() -> FastAPI:
                     "four": {"want": "", "name": "", "rows": [],
                              "agreed": 0, "of": 4, "all_on": False},
                     "intent": _intent, "cvd": _cvd,
+                    "htf": {"dir": "", "name": _h1_name or "1h",
+                            "state": "", "with": None,
+                            "say": why, "would_block": False,
+                            "entries": 0, "bounces": 0,
+                            "decides": False},
                     "bar_ts": 0.0, "decides": True}
 
         svc = getattr(rt_, "ofi", None)
@@ -8608,6 +8628,9 @@ def create_app() -> FastAPI:
             # source.
             turn_on=bool(src), tf15_dir=_tf15_dir,
             tf15_on=bool(src),
+            # SHOWN, NOT GATED. His choice: mark it and count what
+            # it would have refused before it blocks anything.
+            htf_dir=_h1_dir, htf_name=(_h1_name or "1h"),
             # NOTHING TO SETTLE WHEN THE ROWS ARE CHART COLOURS.
             settle_on=not bool(src),
             tf_dir=_tf_dir, tf_on=bool(tf_s), tf_name=_tf_name or "5m",
@@ -18899,6 +18922,11 @@ function paintFusedGate(FG) {
        will not say which half disagreed is the state he has
        objected to every time it has appeared. */
     + leg('cvd', (FG.cvd || {}).dir)
+    /* THE SLOW ONE. Every other row here is intrabar or near it,
+       and a sharp retrace can line all four voters up inside a
+       larger move going the other way. This is the one that
+       cannot be flipped by a 15-minute pullback. */
+    + leg(esc(((FG.htf || {}).name) || '1h'), (FG.htf || {}).dir)
     + ((FG.tf && FG.tf.on)
         ? leg(esc(FG.tf.name || 'tf') + ' candle', FG.tf.dir)
         : '')
@@ -19112,6 +19140,38 @@ function paintFusedGate(FG) {
           + '<b style="color:var(--dim)">not in this reading</b> '
           + '<span class="thin">the server did not send it &mdash; '
           + 'this build is older than the intent row</span></div>')
+    /* WITH THE MOVE, OR A BOUNCE AGAINST IT.
+
+       Chris: "i just need to know that when a direction is
+       selected its in the direction everything else is saying
+       instead of taking trades on bounces".
+
+       THE TALLY IS THE POINT, not the word. It decides nothing
+       yet, so the only thing that can earn it a vote is a count
+       of what it would have refused on his own live trades --
+       which is how turning came in and how the intent line is
+       coming in now. */
+    + (FG.htf
+        ? '<div class="thin">'
+          + (FG.htf.state === 'bounce'
+              ? '<b class="short">BOUNCE</b> '
+              : FG.htf.state === 'with'
+              ? '<b class="long">WITH THE MOVE</b> '
+              : '<b style="color:var(--dim)">no read</b> ')
+          + '<span class="thin">' + esc(FG.htf.say || '') + '</span>'
+          + (FG.htf.would_block
+              ? ' &middot; <b class="short">this entry is one of '
+                + 'them</b>'
+              : '')
+          + (Number(FG.htf.entries || 0)
+              ? ' &middot; <span class="thin">would have stopped '
+                + '<b>' + Number(FG.htf.bounces || 0) + '</b> of '
+                + Number(FG.htf.entries) + ' entries so far</span>'
+              : '')
+          + ' &mdash; <b style="color:var(--dim)">shown only</b>, '
+          + 'nothing is blocked'
+          + '</div>'
+        : '')
     /* THE TWO CVD LINES, AND WHY THE ROW IS BLANK WHEN IT IS.
        Two independent measurements agree less than half the time
        by construction -- that is what makes their agreement worth

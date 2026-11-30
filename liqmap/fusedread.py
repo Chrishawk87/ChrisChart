@@ -720,6 +720,50 @@ def two_row(ofi_dir: str, tick_dir: str) -> dict:
     return {"side": ofi_dir, "kind": kind, "name": f"{way} {kind}"}
 
 
+def with_the_move(side: str, htf_dir: str,
+                  htf_name: str = "1h") -> dict:
+    """Is the side on offer WITH the bigger move, or a bounce
+    against it?
+
+    Chris: "i just need to know that when a direction is selected
+    its in the direction everything else is saying instead of
+    taking trades on bounces".
+
+    WHY A SLOW READING AND NOT ANOTHER FAST ONE. All four voters
+    are intrabar or near it -- the OFI candle, the tick candle,
+    turning, and the 15m. In a volatile market a sharp retrace
+    lines all four up for a few seconds INSIDE a larger move going
+    the other way, and nothing in the rule is slow enough to
+    notice. The hourly candle cannot be flipped by a 15-minute
+    retrace, which is exactly the property wanted here.
+
+    AND NOT THE INTENT LINE, which is the tempting answer and the
+    wrong one. It turns on DECELERATION -- measured, it reads UP
+    two bars before any green candle while price is still falling.
+    That is the moment a bounce begins, so using it as a bounce
+    filter would mark the worst entries as the best ones.
+
+    THIS DECIDES NOTHING. His choice when asked: mark it, shown
+    only, and count what it would have refused -- so the decision
+    to switch it on is made off his own live trades rather than
+    off an argument. Every reading that went into this engine
+    without that step had to come back out.
+    """
+    if side not in SIDES:
+        return {"state": "", "with": None,
+                "say": "no side is being offered"}
+    if htf_dir not in SIDES:
+        return {"state": "", "with": None,
+                "say": f"the {htf_name} candle has no direction yet"}
+    if htf_dir == side:
+        return {"state": "with", "with": True,
+                "say": (f"with the move -- the {htf_name} is "
+                        f"{htf_dir} and so is this")}
+    return {"state": "bounce", "with": False,
+            "say": (f"a bounce -- the {htf_name} is {htf_dir} and "
+                    f"this is a {side} entry")}
+
+
 def _say(where: str, ofi_dir: str, tick_dir: str) -> str:
     """One sentence about the two candles, and no numbers in it.
 
@@ -1269,7 +1313,10 @@ def state(ofi_dir: str = "", tick_dir: str = "",
           # THE END, like everything else added here.
           turn_on: bool = False,
           tf15_dir: str = "", tf15_on: bool = False,
-          settle_on: bool = True) -> dict:
+          settle_on: bool = True,
+          # THE SLOW ONE, AND IT DECIDES NOTHING YET. ON THE END,
+          # like everything else added to this signature.
+          htf_dir: str = "", htf_name: str = "1h") -> dict:
     """The reading and the rule's verdict on it, from one place.
 
     ONE READING, NOT TWO. The panel is handed what the rule decided
@@ -1311,6 +1358,12 @@ def state(ofi_dir: str = "", tick_dir: str = "",
     _turn_dir = str((out.get("turning") or {}).get("dir") or "")
     tf15_dir = hold_dir(str(tf15_dir or ""),
                         str(_p.get("tf15_dir") or ""))
+    # THE HOURLY, HELD THROUGH A BLANK like every other filter
+    # here. A live candle sits exactly on its open constantly, and
+    # a bounce check that blanks there would call a real entry
+    # unverified at random.
+    htf_dir = hold_dir(str(htf_dir or ""),
+                       str(_p.get("htf_dir") or ""))
     side, why = entry_side(out["where"], out["side"],
                            held_s=held_s, min_hold_s=min_hold_s,
                            tf_dir=tf_dir, tf_on=tf_on,
@@ -1320,6 +1373,32 @@ def state(ofi_dir: str = "", tick_dir: str = "",
                            tf15_dir=tf15_dir, tf15_on=tf15_on)
     ready = not (held_s is not None and min_hold_s > 0
                  and held_s < min_hold_s)
+    # WITH THE MOVE, OR A BOUNCE AGAINST IT.
+    #
+    # Read against the side the two rows are OFFERING rather than
+    # against the entry, so the row says something continuously
+    # instead of only in the instant a trade opens -- the whole
+    # point is to see it coming.
+    _bounce = with_the_move(out["side"], htf_dir, htf_name)
+    # WOULD THIS ENTRY HAVE BEEN REFUSED? Only a real entry
+    # counts: a side the hold has not passed yet is not a trade
+    # that was taken, and counting it would inflate the tally with
+    # trades that never happened.
+    _blocked = bool(side and htf_dir in SIDES and htf_dir != side)
+    # COUNTED ONCE PER ENTRY, NOT ONCE PER POLL.
+    #
+    # An entry stands for many consecutive readings; incrementing
+    # on each would report hundreds where there were three, and a
+    # tally that is wrong by two orders of magnitude is worse than
+    # no tally -- it would be used to decide whether to switch
+    # this on.
+    _el = str(_p.get("entry_last") or "")
+    _en = int(_p.get("entries_n") or 0)
+    _bn = int(_p.get("bounce_n") or 0)
+    if side and side != _el:
+        _en += 1
+        if _blocked:
+            _bn += 1
     return {**out,
             # THE FILTERS' HELD DIRECTIONS RIDE HOME TOO. Dropped
             # from here they do not error -- the hold silently
@@ -1334,7 +1413,14 @@ def state(ofi_dir: str = "", tick_dir: str = "",
                      # candle's open -- which blocks the trade,
                      # silently, for the one reason the panel
                      # would not be showing.
-                     "tf15_dir": tf15_dir},
+                     "tf15_dir": tf15_dir,
+                     # THE HOURLY AND THE TALLY. Dropped from here
+                     # the hold resets every poll and the counters
+                     # restart at zero on every reading, which
+                     # would read as "it has never refused one".
+                     "htf_dir": htf_dir,
+                     "entry_last": (side or ""),
+                     "entries_n": _en, "bounce_n": _bn},
             "entry": side,
             "why": why,
             "held_s": (None if held_s is None else float(held_s)),
@@ -1420,4 +1506,23 @@ def state(ofi_dir: str = "", tick_dir: str = "",
                 # weaker rule wearing the same words. Off means
                 # the panel must stop claiming four.
                 "all_on": bool(tf15_on and turn_on)},
+            # WITH THE MOVE, OR A BOUNCE. Chris: "i just need to
+            # know that when a direction is selected its in the
+            # direction everything else is saying instead of
+            # taking trades on bounces".
+            #
+            # `decides` IS FALSE AND A TEST ASSERTS IT. His
+            # choice: mark it first, count what it would have
+            # refused, and decide from live trades.
+            "htf": {"dir": str(htf_dir or ""),
+                    "name": str(htf_name or "1h"),
+                    "state": _bounce["state"],
+                    "with": _bounce["with"],
+                    "say": _bounce["say"],
+                    # THE ENTRY ON THE TABLE RIGHT NOW, not the
+                    # side being offered. Those differ for the
+                    # whole length of the hold.
+                    "would_block": _blocked,
+                    "entries": _en, "bounces": _bn,
+                    "decides": False},
             "bar_ts": float(bar_ts or 0.0)}
