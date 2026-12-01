@@ -1056,6 +1056,67 @@ class TestTheLowerTimeframeCell:
         # AND IT DOES NOT TOUCH THE RULE'S BAR on the way past.
         assert "fused_tick_bar=5000" not in q, q
 
+    def test_the_second_reader_has_its_own_size(self, client,
+                                                monkeypatch):
+        """TWO READERS, NOT ONE DRAWN TWICE. Chris: "lets add
+        another tick dropdown on side of the one thats there"."""
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        TestTheRouteRunsWithFusedBarsPresent._with_bars(rt, tape)
+        self._tick_bars(tape)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES"
+                    "&say_tick_bar=1000&say_tick_bar_2=5000", headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = ((d.get("journal") or {}).get("chartsay")) or {}
+        assert (cs.get("lower") or {}).get("per_bar") == 1000, cs
+        assert (cs.get("lower2") or {}).get("per_bar") == 5000, cs
+
+    def test_the_second_dropdown_saves_and_comes_back(self, page_js):
+        """ON THE PAGE, IN THE SAVE, AND BACK ON A RELOAD. A
+        control missing from any one of the three looks broken in
+        a different way each time."""
+        from tests.test_stack_strip import run_js
+
+        q = run_js(page_js, "jnlQuery", "jnlSayTick2", 5000)
+        assert "say_tick_bar_2=5000" in q, q
+        assert "say_tick_bar=5000" not in q.replace("say_tick_bar_2=5000",
+                                                    ""), q
+        assert run_js(page_js, "jnlBack",
+                      {"say_tick_bar_2": 3000}, "jnlSayTick2") == "3000"
+
+    def test_both_cells_render_side_by_side(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay",
+                     {"journal": {"chartsay": {
+                         "word": "GOING DOWN", "way": "down",
+                         "state": "down", "off": 0.0,
+                         "say": "going down", "building": True,
+                         "bar_ts": 5.0,
+                         "lower": {"per_bar": 1000, "dir": "up"},
+                         "lower2": {"per_bar": 5000, "dir": "down"}}}})
+        assert "1,000T" in out and "5,000T" in out, out
+        assert out.index("1,000T") < out.index("5,000T"), out
+        assert "GOING DOWN" in out
+
+    def test_the_second_select_is_on_the_page(self, client):
+        page = client.get("/", headers={"Authorization": "Bearer t0ken"}).text
+        i = page.find('<select id="jnlSayTick2"')
+        assert i > 0, "the second dropdown is not on the page"
+        seg = page[i:page.index("</select>", i)]
+        assert 'onchange="jnlSet()"' in seg, seg[:200]
+        import re
+
+        from liqmap.tickbar import PER_BAR_CHOICES
+
+        offered = {int(v) for v in re.findall(r'value="(\d+)"', seg)}
+        assert offered <= set(PER_BAR_CHOICES), offered
+
     def test_the_cell_renders_beside_the_word(self, page_js):
         from tests.test_stack_strip import run_js
         out = run_js(page_js, "chartSay",

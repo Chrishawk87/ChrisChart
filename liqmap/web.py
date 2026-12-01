@@ -5868,6 +5868,7 @@ def create_app() -> FastAPI:
                              fused_ofi_bar: int | None = None,
                              fused_tick_bar: int | None = None,
                              say_tick_bar: int | None = None,
+                             say_tick_bar_2: int | None = None,
                              foot_s: int | None = None,
                              fused_auto_s: int | None = None,
                              fused_bounce_on: bool | None = None,
@@ -5944,6 +5945,9 @@ def create_app() -> FastAPI:
                 say_tick_bar=(
                     int(getattr(cur, "say_tick_bar", 1000) or 1000)
                     if say_tick_bar is None else int(say_tick_bar)),
+                say_tick_bar_2=(
+                    int(getattr(cur, "say_tick_bar_2", 2000) or 2000)
+                    if say_tick_bar_2 is None else int(say_tick_bar_2)),
                 # ZERO IS A SETTING -- the raw tick bar body --
                 # so `or` is wrong on this line in a way that
                 # would make the dial appear dead at its
@@ -7052,6 +7056,7 @@ def create_app() -> FastAPI:
                                   "say": "", "word": "", "state": "",
                                   "way": "", "off": 0.0, "bar_ts": 0.0,
                                   "building": False, "lower": {},
+                                  "lower2": {},
                                   "why": f"{type(exc).__name__}: {exc}"}}
 
         # AND AT THE TOP LEVEL AS WELL, THE SAME OBJECT.
@@ -8238,7 +8243,8 @@ def create_app() -> FastAPI:
         except Exception as exc:                        # noqa: BLE001
             return {**blank, "why": f"{type(exc).__name__}"}
 
-    def _say_lower(rt_, s_) -> dict:
+    def _say_lower(rt_, s_, attr: str = "say_tick_bar",
+                   default: int = 1000) -> dict:
         """The tick candle shown beside the reading, and its colour.
 
         Chris: "right on side of where it says going down or pull
@@ -8259,7 +8265,7 @@ def create_app() -> FastAPI:
         different setting and changing what he is looking at must
         not retune it.
         """
-        tb = int(getattr(s_, "say_tick_bar", 1000) or 1000)
+        tb = int(getattr(s_, attr, default) or default)
         try:
             # `_tick_now` snaps an unknown size to the nearest it
             # has, and `paint` is the tick candle's own colour --
@@ -8355,11 +8361,19 @@ def create_app() -> FastAPI:
                     # bar is fetched.
                     rows = bld.rows(limit=2, include_live=True)
             out_ = _fsay.read(rows)
-            return {**out_, "lower": _say_lower(rt_, s_)}
+            # TWO READERS, SIDE BY SIDE. Chris: "lets add
+            # another tick dropdown on side of the one thats
+            # there". Each has its own guard, so neither can
+            # take the other -- or the candle reading -- down.
+            return {**out_,
+                    "lower": _say_lower(rt_, s_),
+                    "lower2": _say_lower(rt_, s_, "say_tick_bar_2",
+                                         2000)}
         except Exception as exc:                        # noqa: BLE001
             return {"say": "", "word": "", "state": "", "way": "",
                     "off": 0.0, "bar_ts": 0.0, "building": False,
-                    "lower": {}, "why": f"{type(exc).__name__}: {exc}"}
+                    "lower": {}, "lower2": {},
+                    "why": f"{type(exc).__name__}: {exc}"}
 
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
                     bounce: float | None = None,
@@ -12799,6 +12813,33 @@ has to be running before the gate stops refusing.">spike
           <option value="1000" selected>1,000T</option>
           <option value="1500">1,500T</option>
           <option value="2000">2,000T</option>
+          <option value="2500">2,500T</option>
+          <option value="3000">3,000T</option>
+          <option value="3500">3,500T</option>
+          <option value="4000">4,000T</option>
+          <option value="5000">5,000T</option>
+          <option value="6000">6,000T</option>
+          <option value="7000">7,000T</option>
+          <option value="8000">8,000T</option>
+          <option value="9000">9,000T</option>
+          <option value="10000">10,000T</option>
+        </select></label>
+      <!-- THE SECOND READER. Chris: "lets add another tick
+           dropdown on side of the one thats there". Its own
+           setting and its own cell, so the two are two
+           readings rather than one drawn twice. -->
+      <label class="thin"
+        style="display:inline-block;vertical-align:middle;
+               margin:0 0 4px 4px">
+        <select id="jnlSayTick2" onchange="jnlSet()"
+          style="margin:0 4px">
+          <option value="233">233T</option>
+          <option value="250">250T</option>
+          <option value="500">500T</option>
+          <option value="512">512T</option>
+          <option value="1000">1,000T</option>
+          <option value="1500">1,500T</option>
+          <option value="2000" selected>2,000T</option>
           <option value="2500">2,500T</option>
           <option value="3000">3,000T</option>
           <option value="3500">3,500T</option>
@@ -18313,6 +18354,8 @@ async function jnlSet() {
        and it writes a DIFFERENT setting -- picking a size to
        look at must not move the tick bar the rule trades. */
     say_tick_bar: $('jnlSayTick') ? $('jnlSayTick').value : 1000,
+    say_tick_bar_2: $('jnlSayTick2')
+      ? $('jnlSayTick2').value : 2000,
     fused_bounce_band: $('jnlBounceBand')
       ? $('jnlBounceBand').value : 12,
     foot_s: $('jnlFootS') ? $('jnlFootS').value : 0,
@@ -20528,6 +20571,8 @@ function paintJournal(d) {
        beside it reads whatever was actually saved -- which is
        a selector that looks broken rather than one that is. */
     if (S.say_tick_bar) set('jnlSayTick', String(S.say_tick_bar));
+    if (S.say_tick_bar_2)
+      set('jnlSayTick2', String(S.say_tick_bar_2));
     /* THE DROPDOWN FOLLOWS THE SAVED SIZE. Without this the
        control reads 1,000T after every reload while the line
        beside it reads whatever was actually saved -- which is
@@ -20892,18 +20937,24 @@ function paintChartSay(d) {
      the 1000T candle then it says up or down using that like a
      lower timeframe reading". Its own cell, so the two readings
      are never mistaken for one sentence. */
-  const L = c.lower || {};
-  const lcls = L.dir === 'up' ? 'long' : L.dir === 'down' ? 'short' : '';
-  const lower = Number(L.per_bar || 0)
-    ? '<span style="display:inline-block;margin-left:14px;'
+  /* ONE BUILDER, BOTH CELLS. Two copies of this would be two
+     places for the readers to start disagreeing about how a
+     direction is drawn, which is the bug this panel has already
+     shipped with the 5-minute cell and the OFI bar. */
+  const cell = (L) => {
+    L = L || {};
+    if (!Number(L.per_bar || 0)) return '';
+    const lcls = L.dir === 'up' ? 'long' : L.dir === 'down' ? 'short' : '';
+    return '<span style="display:inline-block;margin-left:14px;'
       + 'padding-left:14px;border-left:1px solid var(--line)">'
       + '<span class="thin">' + Number(L.per_bar).toLocaleString()
       + 'T</span> '
       + (L.dir
           ? '<b class="' + lcls + '">' + esc(L.dir).toUpperCase() + '</b>'
           : '<b style="color:var(--dim)">&mdash;</b>')
-      + '</span>'
-    : '';
+      + '</span>';
+  };
+  const lower = cell(c.lower) + cell(c.lower2);
   el.innerHTML =
       '<b class="' + cls + '"' + (back ? ' style="opacity:.75"' : '')
     + '>' + esc(c.word) + '</b>'
