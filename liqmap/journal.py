@@ -139,6 +139,23 @@ class Settings:
     # The row is shown only -- this setting moves nothing that
     # opens or closes a trade.
     fused_turn: int = 4
+    # THE BOUNCE CHECK'S BAND, IN TICKS.
+    #
+    # How far price must travel against its running extreme
+    # before the leg counts as having turned. It sets how long
+    # the reading holds still, which is the whole of whether it
+    # can tell one entry from the next.
+    #
+    # 12 IS MEASURED, NOT PICKED. On ES tape at 2.7 prints a
+    # second: 4 ticks gives a median dwell of 19s, 8 gives 61s,
+    # 12 gives 133s and 16 gives 329s. His target and stop are
+    # 10 bps, about 29 ticks, so a trade lives minutes -- and 12
+    # is the smallest band whose dwell is on that scale.
+    #
+    # ZERO IS HIS LITERAL ANSWER, kept reachable: the raw tick
+    # bar body, which measured 1.5s of dwell. Off is not a
+    # setting here; zero is.
+    fused_bounce_band: int = 12
     # THE THREE THAT CAME BACK FROM f175c20, each its own switch.
     # ALL DEFAULT OFF, because off is how the rule has traded
     # since `7d961a9 take profit or apart: the only two exits` --
@@ -221,6 +238,7 @@ class Settings:
                 "fused_tf2_label": (window_label(float(self.fused_tf2))
                                     if self.fused_tf2 else "off"),
                 "fused_turn": int(self.fused_turn),
+                "fused_bounce_band": int(self.fused_bounce_band),
                 "fused_ofi_band": int(self.fused_ofi_band),
                 "fused_src": int(self.fused_src),
                 "fused_ofi_bar": int(self.fused_ofi_bar),
@@ -543,6 +561,7 @@ _ADDED_SETTINGS = (
     ("fused_tf", "INTEGER NOT NULL DEFAULT 0"),
     ("fused_tf2", "INTEGER NOT NULL DEFAULT 0"),
     ("fused_turn", "INTEGER NOT NULL DEFAULT 4"),
+    ("fused_bounce_band", "INTEGER NOT NULL DEFAULT 12"),
     ("fused_ofi_band", "INTEGER NOT NULL DEFAULT 10"),
     ("fused_src", "INTEGER NOT NULL DEFAULT 0"),
     ("fused_ofi_bar", "INTEGER NOT NULL DEFAULT 500"),
@@ -619,6 +638,12 @@ class Journal(ThreadedDB):
                         fused_tf=int(r["fused_tf"]),
                         fused_tf2=int(r["fused_tf2"]),
                         fused_turn=int(r["fused_turn"] or 4),
+                        # `or 12` WOULD DESTROY THE ZERO. It is a
+                        # real setting here -- his literal answer
+                        # -- so it is read as a value, not as a
+                        # presence test.
+                        fused_bounce_band=_snap_band_ticks(
+                            r["fused_bounce_band"]),
                         fused_ofi_band=int(r["fused_ofi_band"]),
                         fused_src=int(r["fused_src"] or 0),
                         fused_ofi_bar=int(r["fused_ofi_bar"] or 500),
@@ -638,11 +663,12 @@ class Journal(ThreadedDB):
                 "  window_s, tick_bar, tick_bar_3, tick3_exit,"
                 "  fused_ticks, fused_ofi, fused_bounce,"
                 "  fused_tf, fused_tf2, fused_turn,"
+                "  fused_bounce_band,"
                 "  fused_ofi_band, fused_src, fused_ofi_bar,"
                 "  fused_tick_bar,"
                 "  foot_s, fused_auto_s, fused_bounce_on,"
                 "  fused_bar_exit, fused_settle_exit, strategy)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(coin) DO UPDATE SET"
                 " auto=excluded.auto, tp_on=excluded.tp_on,"
                 " sl_on=excluded.sl_on, tp_ticks=excluded.tp_ticks,"
@@ -657,6 +683,7 @@ class Journal(ThreadedDB):
                 " fused_tf=excluded.fused_tf,"
                 " fused_tf2=excluded.fused_tf2,"
                 " fused_turn=excluded.fused_turn,"
+                " fused_bounce_band=excluded.fused_bounce_band,"
                 " fused_ofi_band=excluded.fused_ofi_band,"
                 " fused_src=excluded.fused_src,"
                 " fused_ofi_bar=excluded.fused_ofi_bar,"
@@ -703,6 +730,9 @@ class Journal(ThreadedDB):
                  # zero is a row that flips on every tick and
                  # says nothing at all.
                  _snap_turn(s.fused_turn),
+                 # ZERO IS A CHOICE HERE TOO -- the raw tick bar
+                 # body -- so this snaps rather than falling back.
+                 _snap_band_ticks(s.fused_bounce_band),
                  # ONE OF THE OFFERED DURATIONS. Zero is off and
                  # is a choice, so nothing on this path may use
                  # `or` -- the same trap the bounce dial has.
@@ -1226,6 +1256,27 @@ def _snap_tf(value: int | float) -> int:
     if want < 0 and -want in TF_TICKS:
         return want
     return 0
+
+
+BOUNCE_BAND_CHOICES: tuple[int, ...] = (0, 4, 8, 12, 16, 24, 32)
+
+
+def _snap_band_ticks(ticks: int | float) -> int:
+    """One of the offered bounce bands, in ticks.
+
+    ZERO IS A REAL CHOICE -- the raw tick bar body, which is the
+    answer Chris gave when asked -- so nothing on this path may
+    use `or`. Off is not a setting here; zero is.
+
+    The rest are the measured ones: 4 gives a median dwell of
+    19s, 8 gives 61s, 12 gives 133s, 16 gives 329s. 12 is the
+    default because a trade targeting 29 ticks lives minutes.
+    """
+    try:
+        want = int(round(float(ticks)))
+    except (TypeError, ValueError):
+        return 12
+    return want if want in BOUNCE_BAND_CHOICES else 12
 
 
 def _snap_band(pct: int | float) -> int:

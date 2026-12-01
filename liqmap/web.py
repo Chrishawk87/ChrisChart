@@ -5834,6 +5834,7 @@ def create_app() -> FastAPI:
                              fused_tf2: int | None = None,
                              fused_turn: int | None = None,
                              fused_ofi_band: int | None = None,
+                             fused_bounce_band: int | None = None,
                              fused_src: int | None = None,
                              fused_ofi_bar: int | None = None,
                              fused_tick_bar: int | None = None,
@@ -5906,6 +5907,14 @@ def create_app() -> FastAPI:
                 fused_tick_bar=(
                     int(getattr(cur, "fused_tick_bar", 1000) or 1000)
                     if fused_tick_bar is None else int(fused_tick_bar)),
+                # ZERO IS A SETTING -- the raw tick bar body --
+                # so `or` is wrong on this line in a way that
+                # would make the dial appear dead at its
+                # tightest position.
+                fused_bounce_band=(
+                    int(getattr(cur, "fused_bounce_band", 12))
+                    if fused_bounce_band is None
+                    else int(fused_bounce_band)),
                 foot_s=(int(getattr(cur, "foot_s", 0) or 0)
                         if foot_s is None else int(foot_s)),
                 fused_auto_s=(int(getattr(cur, "fused_auto_s", 0) or 0)
@@ -8169,99 +8178,6 @@ def create_app() -> FastAPI:
         except Exception as exc:                        # noqa: BLE001
             return {**blank, "why": f"{type(exc).__name__}"}
 
-    def _struct_now(rt_, interval: str = "1h",
-                    limit: int = 200) -> dict:
-        """The SWING STRUCTURE on a higher timeframe.
-
-        Chris, on the version this replaces: "all you created was
-        another 15minute candle reader". He was right twice over.
-
-        FIRST, LITERALLY. That reading went through
-        `_tf_read(3600)`, which labels its interval with
-        `window_label` -- and `window_label` clamps every positive
-        value over 300 seconds to "15m". So it fetched the
-        15-minute candle, the same one the fourth voter already
-        reads. Nothing hourly was ever involved. A test below pins
-        that clamp so nobody routes a long timeframe through
-        `_tf_read` again.
-
-        SECOND, AND WORSE, THE IDEA WAS WRONG EVEN IF THE INTERVAL
-        HAD BEEN RIGHT. A candle's direction is close against its
-        own open, and that flips the moment price crosses back
-        through the open -- which is exactly what a strong bounce
-        does. Measured: an hour that opened at 5100 and sold to
-        5060 reads UP the instant price prints 5104 on the
-        retrace. It would have turned green at the top of the
-        bounce, the worst possible moment, on every timeframe.
-
-        WHAT CANNOT BE UNDONE BY A RETRACE IS STRUCTURE. A down
-        move is intact while price keeps making lower highs and
-        lower lows; a bounce that fails to take out the prior
-        swing high is a bounce, and one that takes it out is a
-        change of character. That is a fact about the SEQUENCE OF
-        SWINGS, not about where a bar happened to open, and
-        `structure()` has computed it in this package all along --
-        the candle-read panel already draws it.
-
-        `invalidation` IS THE USEFUL NUMBER. It is the level whose
-        breach ends the trend's character, so the panel can say
-        how much room is left before this stops being a bounce --
-        which a direction word never could.
-
-        RANGE IS AN HONEST THIRD ANSWER. With fewer than two highs
-        and two lows, or with the swings disagreeing, there is no
-        move to be with or against, and saying so beats inventing
-        a side.
-        """
-        from .structure import structure as _structure
-
-        out = {"interval": str(interval), "dir": "", "note": "",
-               "invalidation": None, "bars": 0, "source": "",
-               "last_high": None, "last_low": None}
-        try:
-            svc = getattr(rt_, "ofi", None)
-            tape = getattr(svc, "tape", None) if svc else None
-            if tape is None:
-                return {**out, "note": "no tape is running"}
-            bars = list(tape.history(interval, limit=int(limit)) or ())
-            src = "the live builder"
-            # THE DISK, WHEN THE BUILDER IS SHORT OR ABSENT. The
-            # tape builds 1m, 5m and 15m by default; an hourly
-            # exists only because the startup seed created it, and
-            # a container that missed the seed would show nothing
-            # here for a day. Same series, already stored.
-            if len(bars) < 20:
-                rec = getattr(rt_, "_candlerec", None)
-                store = getattr(rec, "store", None) if rec else None
-                if store is not None:
-                    kept = list(store.recent(
-                        getattr(rec, "symbol", "ES"), str(interval),
-                        int(limit)) or ())
-                    if len(kept) > len(bars):
-                        bars = [c.to_candle() for c in kept]
-                        src = "the stored candles"
-            if len(bars) < 20:
-                return {**out, "bars": len(bars), "source": src,
-                        "note": (f"only {len(bars)} {interval} candles "
-                                 "-- not enough to read structure")}
-            st = _structure(bars)
-            return {"interval": str(interval),
-                    # RANGE IS NOT A DIRECTION. Reported as a blank
-                    # so the comparison downstream reads "no move
-                    # to be with" rather than inventing a side.
-                    "dir": ("" if st.direction == "range"
-                            else str(st.direction)),
-                    "note": st.describe(),
-                    "invalidation": (None if st.invalidation is None
-                                     else float(st.invalidation)),
-                    "last_high": (None if st.last_high is None
-                                  else float(st.last_high.px)),
-                    "last_low": (None if st.last_low is None
-                                 else float(st.last_low.px)),
-                    "bars": len(bars), "source": src}
-        except Exception as exc:                        # noqa: BLE001
-            return {**out, "note": f"{type(exc).__name__}"}
-
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
                     bounce: float | None = None,
                     held_s: float | None = None,
@@ -8276,7 +8192,11 @@ def create_app() -> FastAPI:
                     # CHART. All on the end; every caller passes
                     # the rest positionally.
                     src: int = 0, ofi_bar: int = 0,
-                    tick_bar: int = 0, ofi_band: float = 0.10) -> dict:
+                    tick_bar: int = 0, ofi_band: float = 0.10,
+                    # THE BOUNCE CHECK'S BAND, IN TICKS. ON THE
+                    # END, like everything else; every caller
+                    # passes the rest positionally.
+                    bounce_band: float = 12.0) -> dict:
         """What the tick chart is doing inside the forming fused bar.
 
         Chris: "what i want to see is what the tick chart is doing
@@ -8389,17 +8309,71 @@ def create_app() -> FastAPI:
         # `_tf_read` the dials use, so the number the rule votes
         # on and the candle the chart draws are one reading.
         _tf15_dir, _, _, _ = _tf_read(900)
-        # THE HIGHER-TIMEFRAME STRUCTURE, AS THE BOUNCE CHECK.
+        # THE BOUNCE CHECK, AT THE SPEED HE TRADES.
         #
-        # This was `_tf_read(3600)`, which read the 15-minute
-        # candle -- `window_label` clamps everything over 300
-        # seconds to "15m" -- and would have been the wrong
-        # reading even at the right interval, because a candle's
-        # direction flips when price crosses back through its
-        # open, which is what a bounce is. `_struct_now` says why
-        # at length.
-        _h1 = _struct_now(rt_, "1h")
-        _h1_dir, _h1_name = _h1["dir"], "1h structure"
+        # This has been wrong twice, both times for the same
+        # reason: a reading slow enough to survive a retrace is
+        # also too slow to tell one entry from the next.
+        #
+        #   `_tf_read(3600)` fetched the FIFTEEN-MINUTE candle --
+        #   `window_label` clamps everything over 300 seconds --
+        #   and a candle direction flips when price crosses back
+        #   through the open, which is what a bounce is.
+        #
+        #   1h swing structure fixed the flipping and replaced it
+        #   with half-day resolution: measured, a real turn was
+        #   called THIRTEEN HOURS late and the direction changed
+        #   three times in four and a half days. Chris: "this
+        #   isnt good for trading a 15 minute candle intrabar".
+        #
+        # SO IT IS READ OFF THE TICK BAR -- his choice, and the
+        # one series here with no confirmation lag and no open to
+        # cross back through. `tapeintent` already answers this
+        # exact question on it: at the bar's extreme is a
+        # continuation, off the extreme is a pullback, and the
+        # volume behind each leg says whether the retrace is
+        # being paid for.
+        # THE DIRECTION IS A TRAVELLING EXTREME, NOT THE BAR'S
+        # BODY.
+        #
+        # MEASURED, after the body shipped and was measured: on
+        # ES tape the tick bar's close-against-open changes 464
+        # times an hour with a median dwell of 1.5 SECONDS. The
+        # entry hold alone is five, so the reading would change
+        # one to three times while a single trade was being
+        # decided. It is the same close-against-open flaw as the
+        # 15-minute candle, rebuilt faster.
+        #
+        # A travelling extreme has no open to cross back through,
+        # and its band sets the dwell directly: 4 ticks gives
+        # 19s, 8 gives 61s, 12 gives 133s, 16 gives 329s. His
+        # target and stop are 10 bps -- about 29 ticks -- so a
+        # trade lives minutes, and 12 is the smallest band on
+        # that scale. That is the default.
+        #
+        # BAND ZERO IS HIS LITERAL ANSWER and is kept reachable:
+        # it degenerates to the raw tick bar body, flicker and
+        # all. Off is not a setting here; zero is.
+        #
+        # THE PULLBACK READING IS STILL THE TICK BAR'S, which is
+        # what he picked and what `tapeintent` already measures:
+        # depth off the extreme, and whether the retrace is being
+        # paid for.
+        _tkb = _tick_now(rt_, per_bar=int(tick_bar or 0)) or {}
+        _ti = _tape_intent(_tkb, prev)
+        _bb = float(bounce_band or 0.0)
+        if _bb > 0:
+            _bturn = _fr.turn_state(
+                float(_tkb.get("close") or 0.0), _bb,
+                (prev or {}).get("bturn"),
+                open_px=float(_tkb.get("open") or 0.0),
+                bar_ts=0.0)
+            _h1_dir = str(_bturn.get("dir") or "")
+            _h1_name = f"{int(_bb)}-tick leg"
+        else:
+            _bturn = {}
+            _h1_dir = str(_tkb.get("body_dir") or "")
+            _h1_name = "tick bar"
         # THE INTENT LINE, ON THE CANDLES HE TRADES. His choice
         # when asked which series feeds it: "The 15m you trade" --
         # the same candle that is already the fourth voter, so the
@@ -8511,9 +8485,12 @@ def create_app() -> FastAPI:
                     "four": {"want": "", "name": "", "rows": [],
                              "agreed": 0, "of": 4, "all_on": False},
                     "intent": _intent, "cvd": _cvd,
-                    "htf": {**_h1, "dir": "", "state": "",
-                            "with": None, "say": why,
-                            "would_block": False, "room_ticks": None,
+                    "htf": {"dir": "", "name": "tick bar",
+                            "state": "", "with": None, "say": why,
+                            "depth": 0.0, "worst": 0.0, "ratio": 0.0,
+                            "heavy": False, "at_extreme": False,
+                            "per_bar": 0, "prints": 0,
+                            "would_block": False,
                             "entries": 0, "bounces": 0,
                             "decides": False},
                     "bar_ts": 0.0, "decides": True}
@@ -8719,7 +8696,9 @@ def create_app() -> FastAPI:
             tf15_on=bool(src),
             # SHOWN, NOT GATED. His choice: mark it and count what
             # it would have refused before it blocks anything.
-            htf_dir=_h1_dir, htf_name=(_h1_name or "1h"),
+            htf_dir=_h1_dir, htf_name=_h1_name,
+            htf_state=str(_ti.get("state") or ""),
+            htf_depth=float(_ti.get("depth") or 0.0),
             # NOTHING TO SETTLE WHEN THE ROWS ARE CHART COLOURS.
             settle_on=not bool(src),
             tf_dir=_tf_dir, tf_on=bool(tf_s), tf_name=_tf_name or "5m",
@@ -8784,6 +8763,11 @@ def create_app() -> FastAPI:
             # symmetric deadband that goes FLAT in the middle,
             # which is the complaint this replaced.
             out["held"]["ofi_called"] = _ofi_row
+            # THE BOUNCE LEG'S TRAVELLING EXTREME. Dropped from
+            # here it does not error -- the reference resets on
+            # every poll, the leg can never turn, and the row
+            # looks exactly like the bug that replaced.
+            out["held"]["bturn"] = _bturn
         except Exception:                               # noqa: BLE001
             pass
         return {**out, "pair": list(key), "label": label(*key),
@@ -8803,16 +8787,24 @@ def create_app() -> FastAPI:
                 # and the note are the whole value of reading
                 # structure instead of a candle: they say how much
                 # room is left before this stops being a bounce.
-                "htf": {**(out.get("htf") or {}), **_h1,
-                        # HOW MUCH ROOM IS LEFT before this stops
-                        # being a bounce. The level alone means
-                        # nothing without the distance to it, and
-                        # the distance is the thing a trader acts
-                        # on -- two ticks of room and forty are
-                        # not the same setup.
-                        "room_ticks": _fr.room_to(
-                            _h1.get("invalidation"),
-                            float(cur.close or 0.0))},
+                # THE BOUNCE CHECK, AND THE NUMBERS BEHIND IT.
+                # `ratio` and `heavy` say whether the retrace is
+                # being PAID FOR -- drift and a fight look the
+                # same on a depth alone, and they are opposite
+                # situations.
+                "htf": {**(out.get("htf") or {}),
+                        "per_bar": int(_tkb.get("per_bar") or 0),
+                        "worst": float(_ti.get("worst") or 0.0),
+                        "ratio": float(_ti.get("ratio") or 0.0),
+                        "heavy": bool(_ti.get("heavy")),
+                        "at_extreme": bool(_ti.get("at_extreme")),
+                        "prints": int(_tkb.get("prints") or 0),
+                        "band": int(_bb),
+                        # THE LEG'S OWN TRAVEL, so the word has a
+                        # size behind it. A leg that has carried
+                        # two ticks and one that has carried
+                        # forty are not the same thing to fade.
+                        "travel": float(_bturn.get("travel") or 0.0)},
                 "open": float(cur.open or 0.0),
                 "high": float(cur.high or 0.0),
                 "low": float(cur.low or 0.0),
@@ -9487,14 +9479,19 @@ def create_app() -> FastAPI:
                                is not None else 10)) / 100.0
             _fob = int(getattr(s, "fused_ofi_bar", 500) or 500)
             _ftb = int(getattr(s, "fused_tick_bar", 1000) or 1000)
+            # ZERO IS A CHOICE HERE TOO -- the raw tick bar body
+            # -- so this reads the value rather than testing it.
+            _fbb = float(int(getattr(s, "fused_bounce_band", 12)
+                             if getattr(s, "fused_bounce_band", None)
+                             is not None else 12))
             _peek = _fused_gate(rt_, _fpair, _fbounce, None, _fprev,
                                 _ftf, _ftf2, _fturn, _fbon, _fauto,
-                                _fsrc, _fob, _ftb, _fband)
+                                _fsrc, _fob, _ftb, _fband, _fbb)
             _fdw.on_tick(str(_peek.get("side") or ""), _now_f)
             fus = _fused_gate(rt_, _fpair, _fbounce,
                               _fdw.held_s(_now_f), _fprev, _ftf,
                               _ftf2, _fturn, _fbon, _fauto,
-                              _fsrc, _fob, _ftb, _fband)
+                              _fsrc, _fob, _ftb, _fband, _fbb)
             try:
                 rt_._fused_held = dict(fus.get("held") or {})
             except Exception:                           # noqa: BLE001
@@ -9878,7 +9875,10 @@ def create_app() -> FastAPI:
                 int(getattr(s, "fused_tick_bar", 1000) or 1000),
                 float(int(getattr(s, "fused_ofi_band", 10)
                           if getattr(s, "fused_ofi_band", None)
-                          is not None else 10)) / 100.0)
+                          is not None else 10)) / 100.0,
+                float(int(getattr(s, "fused_bounce_band", 12)
+                          if getattr(s, "fused_bounce_band", None)
+                          is not None else 12)))
             try:
                 rt_._fused_shown_held = dict(_shown.get("held") or {})
             except Exception:                           # noqa: BLE001
@@ -12160,6 +12160,28 @@ DASHBOARD = """<!doctype html>
     <button class="tab-btn" id="tabbtn-book" onclick="showTab('book')">Book &amp; liquidity</button>
     <button class="tab-btn" id="tabbtn-wall" onclick="showTab('wall')">Wallets</button>
     <button class="tab-btn" id="tabbtn-setup" onclick="showTab('setup')">Settings</button>
+    <!-- THE SEVEN PANELS CHRIS STOPPED READING, BEHIND ONE
+         SWITCH. His list, in his words: "the candle read section,
+         the fusion - the tick bar and the 5 min bar section, the
+         fifteen-minute windows section, orderflow - the candle in
+         layers section, is it right section, order flow
+         imbalance, book cvd the reader ... the only things that
+         should be visible is trades on this rule section with the
+         auto and manual trader, the chart, and the OFI chart at
+         the top of the page".
+
+         A SWITCH RATHER THAN A DELETION, his choice when asked,
+         so he can look at one without asking for a patch. OFF is
+         the default: hidden is the state he asked for, and a
+         feature that restores itself on the next page load is a
+         change nobody asked for. -->
+    <label class="tab-btn" id="extraWrap"
+      title="the panels you hid: candle read, fusion, fifteen-minute
+             windows, order flow in layers, is it right, order flow
+             imbalance, and book CVD"
+      style="cursor:pointer"><input type="checkbox" id="showExtra"
+        onchange="setExtra(this.checked)" style="margin-right:6px"
+        >show everything</label>
   </div>
 
   <div class="grid tabpane" id="tab-dash">
@@ -12741,6 +12763,23 @@ has to be running before the gate stops refusing.">spike
               <option value="1000">1000 contracts</option>
               <option value="2000">2000 contracts</option>
               <option value="4000">4000 contracts</option>
+            </select></label>
+          <label title="how far price must travel against its
+                        running extreme before the bounce check
+                        calls the leg turned. wider holds longer:
+                        4 ticks is about 19 seconds, 12 about two
+                        minutes, 16 about five. zero is the raw
+                        tick bar body."
+            >bounce band
+            <select id="jnlBounceBand" onchange="jnlSet()"
+              style="margin:0 4px">
+              <option value="0">0 (raw bar)</option>
+              <option value="4">4t</option>
+              <option value="8">8t</option>
+              <option value="12" selected>12t</option>
+              <option value="16">16t</option>
+              <option value="24">24t</option>
+              <option value="32">32t</option>
             </select></label>
           <label title="which tick chart the inner row reads, when
                         the rows come from two charts"
@@ -16151,6 +16190,10 @@ function ofiOldest() { _ofiOffset = Math.max(0, _ofiTotal - _ofiWindow); ofiTick
 async function ofiTick(fromTimer) {
   const pane = $('tab-dash');
   if (pane && pane.hidden) return;          // not on screen, not polled
+  // NOR WHEN THE PANEL ITSELF IS HIDDEN. Chris hid this one; a
+  // hidden panel that keeps fetching costs exactly what a visible
+  // one does.
+  if (!panelOn('ofiPanel')) return;
   // SCROLLED BACK MEANS FROZEN. A timer refetch while you are reading
   // history re-renders the same window for no reason, and any drift in
   // the offset arithmetic would walk the view out from under you.
@@ -16939,6 +16982,10 @@ const MG_CAP = 600;
 
 async function mgLoad() {
   if (!$('mgChart')) return;
+  // `hidden` LEAVES THE ELEMENT IN THE DOM, so the check above
+  // still passes on a panel nobody can see. This one polls twice
+  // a second.
+  if (!panelOn('mgPanel')) return;
   mgTick++;
   let d;
   try {
@@ -17042,6 +17089,70 @@ try { mgStartTimers(); } catch (e) {}
 
 const TAB_KEYS = ['dash', 'test', 'book', 'wall', 'setup'];
 
+/* THE PANELS CHRIS HID, AND THE ONE SWITCH THAT BRINGS THEM BACK.
+
+   His list, by panel: the candle read, fusion (the tick bar and
+   the 5-minute bar), the fifteen-minute windows, order flow in
+   layers, "is it right?", order flow imbalance, and book CVD.
+
+   WHAT STAYS, in his words: "trades on this rule section with the
+   auto and manual trader, the Chart, and the OFI chart at the top
+   of the page" -- which are the journal inside the stack panel,
+   `agentPanel` with its chart, and `fpPanel`. The stack's own
+   cascade rows stay too; he was asked and said to keep them.
+
+   HIDDEN IS THE DEFAULT. A page that restores the panels on the
+   next load has not hidden them, and the state is remembered the
+   same way the open tab is. */
+const EXTRA_PANELS = ['readPanel', 'fusionPanel', 'clockPanel',
+                      'layerPanel', 'scorePanel', 'ofiPanel',
+                      'mgPanel'];
+
+/* IS A PANEL ACTUALLY ON SCREEN. The loaders already skip a
+   hidden TAB; a hidden PANEL is the same question one level down,
+   and without it a panel nobody can see goes on fetching twice a
+   second and competing with the rule's own polling. `$()` still
+   finds its elements -- `hidden` does not remove them -- so the
+   element check those loaders use is not enough on its own. */
+function panelOn(id) {
+  const el = $(id);
+  return !!el && !el.hidden;
+}
+
+function extraOn() {
+  try { return localStorage.getItem('liqmap_extra') === '1'; }
+  catch (e) { return false; }
+}
+
+function applyExtra() {
+  const on = extraOn();
+  for (const id of EXTRA_PANELS) {
+    const el = $(id);
+    /* `hidden` RATHER THAN A STYLE, so a panel that sets its own
+       display when it loads cannot quietly reappear. */
+    if (el) el.hidden = !on;
+  }
+  const box = $('showExtra');
+  if (box) box.checked = on;
+}
+
+function setExtra(on) {
+  try { localStorage.setItem('liqmap_extra', on ? '1' : '0'); }
+  catch (e) {}
+  applyExtra();
+  /* The chart measures its own width, and a panel appearing above
+     it changes that. One redraw, after the panes have moved. */
+  if (on) {
+    try { drawChart(); } catch (e) {}
+    /* AND FILL THEM ONCE. Their timers skip hidden panels, so a
+       panel switched back on would sit empty until the next tick
+       -- half a second for one, two for the other, and both read
+       as broken rather than loading. */
+    try { mgLoad(); } catch (e) {}
+    try { ofiTick(); } catch (e) {}
+  }
+}
+
 function showTab(key) {
   for (const k of TAB_KEYS) {
     const pane = $('tab-' + k), btn = $('tabbtn-' + k);
@@ -17067,6 +17178,9 @@ function restoreTab() {
   let k = 'dash';
   try { k = localStorage.getItem('liqmap_tab') || 'dash'; } catch (e) {}
   showTab(TAB_KEYS.includes(k) ? k : 'dash');
+  /* BEFORE THE FIRST PAINT OF THE DASHBOARD, not after. Applied
+     late, the hidden panels flash on screen on every load. */
+  applyExtra();
 }
 
 /* ---- the alert ---------------------------------------------------------
@@ -17888,6 +18002,8 @@ async function jnlSet() {
       ? String($('jnlFusedOfiBar').value) : undefined,
     jnlFusedTickBar: $('jnlFusedTickBar')
       ? String($('jnlFusedTickBar').value) : undefined,
+    jnlBounceBand: $('jnlBounceBand')
+      ? String($('jnlBounceBand').value) : undefined,
     jnlFootS: $('jnlFootS') ? String($('jnlFootS').value) : undefined,
     jnlFusedAuto: $('jnlFusedAuto')
       ? String($('jnlFusedAuto').value) : undefined,
@@ -17927,6 +18043,8 @@ async function jnlSet() {
     fused_ofi_bar: $('jnlFusedOfiBar') ? $('jnlFusedOfiBar').value : 500,
     fused_tick_bar: $('jnlFusedTickBar')
       ? $('jnlFusedTickBar').value : 1000,
+    fused_bounce_band: $('jnlBounceBand')
+      ? $('jnlBounceBand').value : 12,
     foot_s: $('jnlFootS') ? $('jnlFootS').value : 0,
     fused_auto_s: $('jnlFusedAuto') ? $('jnlFusedAuto').value : 0,
     fused_bounce_on: ($('jnlFBounce') && $('jnlFBounce').checked)
@@ -19030,7 +19148,7 @@ function paintFusedGate(FG) {
        and a sharp retrace can line all four voters up inside a
        larger move going the other way. This is the one that
        cannot be flipped by a 15-minute pullback. */
-    + leg('1h struct', (FG.htf || {}).dir)
+    + leg('bounce', (FG.htf || {}).dir)
     + ((FG.tf && FG.tf.on)
         ? leg(esc(FG.tf.name || 'tf') + ' candle', FG.tf.dir)
         : '')
@@ -19267,18 +19385,27 @@ function paintFusedGate(FG) {
              A direction word with no level behind it is the
              candle reading this replaced -- the level is the
              whole reason structure is worth reading. */
-          + (FG.htf.note
-              ? '<br><span class="thin">' + esc(FG.htf.note)
-                + (FG.htf.room_ticks !== null
-                   && FG.htf.room_ticks !== undefined
-                    ? ' &middot; <b>'
-                      + Math.abs(Number(FG.htf.room_ticks)).toFixed(0)
-                      + ' ticks</b> of room before that breaks'
-                    : '')
-                + (Number(FG.htf.bars || 0)
-                    ? ' &middot; ' + Number(FG.htf.bars) + ' candles'
-                      + (FG.htf.source ? ' from ' + esc(FG.htf.source)
-                                       : '')
+          /* THE NUMBERS BEHIND THE WORD. How far off the
+             extreme, how far it has BEEN, and whether the
+             retrace is being paid for -- drift and a fight look
+             identical on a depth alone and are opposite
+             situations. */
+          + (Number(FG.htf.per_bar || 0)
+              ? '<br><span class="thin">'
+                + Number(FG.htf.per_bar).toLocaleString() + '-print bar'
+                + ' &middot; ' + Number(FG.htf.prints || 0).toLocaleString()
+                + ' in'
+                + (FG.htf.at_extreme
+                    ? ' &middot; <b>at its extreme</b>'
+                    : ' &middot; back <b>'
+                      + (Number(FG.htf.depth || 0) * 100).toFixed(0)
+                      + '%</b> of the move'
+                      + (Number(FG.htf.worst || 0) > Number(FG.htf.depth || 0)
+                          ? ' (worst '
+                            + (Number(FG.htf.worst) * 100).toFixed(0)
+                            + '%)' : ''))
+                + (FG.htf.heavy
+                    ? ' &middot; <b>the retrace is being paid for</b>'
                     : '')
                 + '</span>'
               : '')
@@ -20116,6 +20243,9 @@ function paintJournal(d) {
     set('jnlFusedSrc', String(Math.round(S.fused_src)));
   if (S.fused_ofi_bar != null)
     set('jnlFusedOfiBar', String(Math.round(S.fused_ofi_bar)));
+    /* ZERO IS A SETTING, so this must not test truthiness. */
+    if (S.fused_bounce_band !== undefined && S.fused_bounce_band !== null)
+      set('jnlBounceBand', String(Math.round(S.fused_bounce_band)));
   if (S.fused_tick_bar != null)
     set('jnlFusedTickBar', String(Math.round(S.fused_tick_bar)));
   if (S.foot_s != null)

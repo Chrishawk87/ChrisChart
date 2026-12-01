@@ -123,7 +123,32 @@ globalThis.__probe = {
     return {rows: document.getElementById('cascRows').innerHTML,
             say: document.getElementById('cascSay').innerHTML,
             strip: document.getElementById('stackStrip').innerHTML};
+  },
+  /* THE PANELS CHRIS HID. Returns which of them are on screen
+     after a given sequence of switch flips, so the test reads
+     the DOM the page produced rather than its source text. */
+  extra(flips) {
+    const out = [];
+    applyExtra();
+    out.push(__panels());
+    for (const on of (flips || [])) { setExtra(on); out.push(__panels()); }
+    return out;
+  },
+  extraBox(on) {
+    /* The box must follow the state in BOTH directions. Reading
+       it only when hidden passes whatever the code does, because
+       the stub starts unchecked. */
+    setExtra(on);
+    return !!document.getElementById('showExtra').checked;
   }
+};
+globalThis.__panels = function () {
+  const seen = {};
+  for (const id of EXTRA_PANELS.concat(
+       ['fpPanel', 'agentPanel', 'stackPanel', 'jnlBox'])) {
+    seen[id] = !document.getElementById(id).hidden;
+  }
+  return seen;
 };
 `;
 vm.createContext(ctx);

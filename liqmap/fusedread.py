@@ -720,79 +720,74 @@ def two_row(ofi_dir: str, tick_dir: str) -> dict:
     return {"side": ofi_dir, "kind": kind, "name": f"{way} {kind}"}
 
 
-def room_to(level: float | None, px: float,
-            tick: float = TICK) -> float | None:
-    """How far price is from a level, in ticks. Signed.
-
-    THE LEVEL ALONE MEANS NOTHING. "Invalidated beyond 5,124.50"
-    is not actionable without knowing how far away that is, and
-    two ticks of room and fifty are not the same setup. This is
-    the number a trader acts on.
-
-    PURE AND SEPARATE so it can be tested by what it returns. The
-    first version of this check computed its distance inline in a
-    route nothing can execute under test, which is the same shape
-    that let a 15-minute candle ship as an hourly.
-    """
-    try:
-        lv = float(level)
-        p = float(px)
-        t = float(tick or TICK)
-    except (TypeError, ValueError):
-        return None
-    if not lv:
-        return None
-    # A TICK SIZE IS A CONSTANT, NOT A SETTING. A non-positive
-    # one is a programming error, and blanking the row for it
-    # would hide the mistake behind a state that looks like "no
-    # structure yet".
-    if t <= 0:
-        t = TICK
-    return round((lv - p) / t, 1)
-
-
-def with_the_move(side: str, htf_dir: str,
-                  htf_name: str = "1h") -> dict:
-    """Is the side on offer WITH the bigger move, or a bounce
-    against it?
+def with_the_move(side: str, bar_dir: str, state: str = "",
+                  depth: float = 0.0, name: str = "tick bar") -> dict:
+    """Is the side on offer WITH the move, or a trade on a bounce?
 
     Chris: "i just need to know that when a direction is selected
     its in the direction everything else is saying instead of
     taking trades on bounces".
 
-    WHY A SLOW READING AND NOT ANOTHER FAST ONE. All four voters
-    are intrabar or near it -- the OFI candle, the tick candle,
-    turning, and the 15m. In a volatile market a sharp retrace
-    lines all four up for a few seconds INSIDE a larger move going
-    the other way, and nothing in the rule is slow enough to
-    notice. The hourly candle cannot be flipped by a 15-minute
-    retrace, which is exactly the property wanted here.
+    MEASURED ON THE BAR HE IS ACTUALLY IN. This has been wrong
+    twice and both times for one reason: a reading slow enough
+    that a retrace cannot undo it is also too slow to tell one
+    entry from the next. A 15-minute candle direction flips at
+    the top of every bounce; hourly swing structure called a real
+    turn thirteen hours late and changed three times in four and
+    a half days. Neither can discriminate between two entries in
+    the same session, which is the only thing this is for.
 
-    AND NOT THE INTENT LINE, which is the tempting answer and the
-    wrong one. It turns on DECELERATION -- measured, it reads UP
-    two bars before any green candle while price is still falling.
-    That is the moment a bounce begins, so using it as a bounce
-    filter would mark the worst entries as the best ones.
+    TWO STATES, AND THE RETRACE DEPTH BESIDE THEM.
 
-    THIS DECIDES NOTHING. His choice when asked: mark it, shown
-    only, and count what it would have refused -- so the decision
-    to switch it on is made off his own live trades rather than
-    off an argument. Every reading that went into this engine
-    without that step had to come back out.
+        BOUNCE   the entry is AGAINST the direction the leg has
+                 been travelling. Price has run one way and this
+                 is a trade in the retrace -- his words, exactly.
+
+        WITH     the entry is with the leg.
+
+    A THIRD STATE WAS TRIED AND MEASURED OUT. Splitting "with"
+    into at-the-extreme and retracing read well and churned: the
+    verdict changed 225 times an hour with a median dwell of two
+    SECONDS, against 21 times an hour and 126 seconds for the two
+    states on the same tape. `at_extreme` is true only while
+    price sits exactly on the high, so any tick off it toggled
+    the word. The depth is still carried -- it is a number the
+    panel draws beside the verdict, which is where a measurement
+    that cannot hold still belongs.
+
+    THE DIRECTION IS A TRAVELLING EXTREME, NOT A BAR'S BODY. A
+    close-against-open reading flips when price crosses back
+    through the open, which is what a bounce IS: the 15-minute
+    candle did it, and so did the tick bar at 1.5 seconds of
+    dwell. A band of travel has no open to cross, and the band
+    sets the dwell directly -- 8 ticks gives about a minute, 12
+    about two, 16 about three.
+
+    `depth` IS CARRIED, NOT GATED. How far off the extreme price
+    has come is the difference between a tick of give-back and
+    half the move handed over, and a word cannot say which.
     """
     if side not in SIDES:
-        return {"state": "", "with": None,
+        return {"state": "", "with": None, "depth": 0.0,
                 "say": "no side is being offered"}
-    if htf_dir not in SIDES:
-        return {"state": "", "with": None,
-                "say": f"the {htf_name} candle has no direction yet"}
-    if htf_dir == side:
-        return {"state": "with", "with": True,
-                "say": (f"with the move -- the {htf_name} is "
-                        f"{htf_dir} and so is this")}
-    return {"state": "bounce", "with": False,
-            "say": (f"a bounce -- the {htf_name} is {htf_dir} and "
-                    f"this is a {side} entry")}
+    if bar_dir not in SIDES:
+        return {"state": "", "with": None, "depth": 0.0,
+                "say": f"the {name} has no direction yet"}
+    try:
+        d = max(0.0, float(depth or 0.0))
+    except (TypeError, ValueError):
+        d = 0.0
+    if bar_dir != side:
+        return {"state": "bounce", "with": False, "depth": d,
+                "say": (f"a bounce -- the {name} is {bar_dir} and "
+                        f"this is a {side} entry")}
+    # THE RETRACE IS REPORTED, NOT RULED ON. It is the same
+    # `tapeintent` reading the panel already draws; making it a
+    # third verdict is what churned.
+    back = (f", though it is back {d * 100:.0f}% of the move"
+            if str(state or "") == "pullback" and d > 0 else "")
+    return {"state": "with", "with": True, "depth": d,
+            "say": f"with the move -- the {name} is {bar_dir}{back}"}
 
 
 def _say(where: str, ofi_dir: str, tick_dir: str) -> str:
@@ -1345,9 +1340,10 @@ def state(ofi_dir: str = "", tick_dir: str = "",
           turn_on: bool = False,
           tf15_dir: str = "", tf15_on: bool = False,
           settle_on: bool = True,
-          # THE SLOW ONE, AND IT DECIDES NOTHING YET. ON THE END,
-          # like everything else added to this signature.
-          htf_dir: str = "", htf_name: str = "1h") -> dict:
+          # THE BOUNCE CHECK, AND IT DECIDES NOTHING YET. ON THE
+          # END, like everything else added to this signature.
+          htf_dir: str = "", htf_name: str = "tick bar",
+          htf_state: str = "", htf_depth: float = 0.0) -> dict:
     """The reading and the rule's verdict on it, from one place.
 
     ONE READING, NOT TWO. The panel is handed what the rule decided
@@ -1410,11 +1406,16 @@ def state(ofi_dir: str = "", tick_dir: str = "",
     # against the entry, so the row says something continuously
     # instead of only in the instant a trade opens -- the whole
     # point is to see it coming.
-    _bounce = with_the_move(out["side"], htf_dir, htf_name)
+    _bounce = with_the_move(out["side"], htf_dir, htf_state,
+                            htf_depth, htf_name)
     # WOULD THIS ENTRY HAVE BEEN REFUSED? Only a real entry
     # counts: a side the hold has not passed yet is not a trade
     # that was taken, and counting it would inflate the tally with
     # trades that never happened.
+    # ONLY A TRUE BOUNCE COUNTS AS ONE. "Retracing" is with the
+    # move and must not be tallied against it, or the number that
+    # decides whether to switch this on is counting the wrong
+    # thing -- which is how the last two versions looked useful.
     _blocked = bool(side and htf_dir in SIDES and htf_dir != side)
     # COUNTED ONCE PER ENTRY, NOT ONCE PER POLL.
     #
@@ -1549,6 +1550,7 @@ def state(ofi_dir: str = "", tick_dir: str = "",
                     "name": str(htf_name or "1h"),
                     "state": _bounce["state"],
                     "with": _bounce["with"],
+                    "depth": _bounce["depth"],
                     "say": _bounce["say"],
                     # THE ENTRY ON THE TABLE RIGHT NOW, not the
                     # side being offered. Those differ for the
