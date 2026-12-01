@@ -739,6 +739,79 @@ class TestTheLowerTimeframeCell:
         cs = ((d.get("journal") or {}).get("chartsay")) or {}
         return (cs.get("lower") or {}), fam
 
+    def test_the_reading_follows_the_chart_not_the_strategy(
+            self, client, monkeypatch):
+        """THE BUG HE WATCHED HAPPEN.
+
+        The chart picks its pair from its own selector; the
+        reading picked one out of `fused_ticks`/`fused_ofi`, which
+        defaults to 10,000x4,000. On a 5,000x2,000 chart the
+        sentence described a builder he was not looking at -- and
+        the chirp never fired, because it was timing a bar that
+        closes on another series' counts.
+        """
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        # TWO BUILDERS, MOVING OPPOSITE WAYS, so "it read the
+        # chart" and "it read the settings" cannot look alike.
+        import random as _r
+
+        from liqmap.fusedbar import FusedBars
+
+        _T = TestTheRouteRunsWithFusedBarsPresent
+        up = _T._with_bars(rt, tape, pair=(5_000, 2_000))
+        # THE SETTINGS' PAIR, ON ITS OWN CLOCK. Fed from a
+        # different start time so its live bar cannot share a
+        # timestamp with the chart's -- otherwise "it read the
+        # chart" and "it read the settings" are the same answer.
+        other = FusedBars(tick_target=10_000, ofi_target=4_000)
+        rnd, tk = _r.Random(11), 250_000_000
+        px, t = 6900 * tk * 4, 500.0
+        for _ in range(3000):
+            t += 0.25
+            if rnd.random() < 0.45:
+                px += tk if rnd.random() < 0.5 else -tk
+            other.on_book(t, int(px), rnd.randint(40, 400),
+                          int(px + tk), rnd.randint(40, 400))
+            other.on_trade(t, px / 1e9, float(rnd.randint(1, 9)),
+                           "B" if rnd.random() < 0.5 else "A")
+        tape.fusedbars = {(5_000, 2_000): up, (10_000, 4_000): other}
+        self._tick_bars(tape)
+        s = rt.journal.settings("ES")
+        s.fused_ticks, s.fused_ofi = 10_000, 4_000
+        rt.journal.save_settings(s)
+        H = {"Authorization": "Bearer t0ken"}
+
+        # THE CHART IS DRAWN ON 5,000x2,000 -- the same request
+        # the browser makes, which is what records the pair.
+        r = client.get("/api/chart",
+                       params={"coin": "ES", "interval": "5000x2000",
+                               "bars": 60}, headers=H)
+        assert r.status_code == 200, r.text
+        assert rt._chart_pair.get("ES"), "the chart recorded no pair"
+        assert rt._chart_pair["ES"][0] == (5_000, 2_000), rt._chart_pair
+
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = ((d.get("journal") or {}).get("chartsay")) or {}
+        assert not cs.get("why"), cs
+        # THE READING IS OF THE BAR THE CHART DREW. Its own live
+        # row is the only thing it can have come from.
+        live = [x for x in up.rows(limit=2, include_live=True)
+                if not str(x.get("close_reason") or "")]
+        assert live, "the 5,000x2,000 builder has no live bar"
+        other_live = [x for x in other.rows(limit=2, include_live=True)
+                      if not str(x.get("close_reason") or "")]
+        assert other_live, "the 10,000x4,000 builder has no live bar"
+        # THE TWO MUST BE TELLABLE APART, or this test passes
+        # whichever one the reading used.
+        assert live[-1].get("ts") != other_live[-1].get("ts"), \
+            "both builders show the same bar -- this proves nothing"
+        assert cs.get("bar_ts") == live[-1].get("ts"), (cs, live[-1])
+
     def test_the_route_reads_the_tick_bars_own_colour(self, client,
                                                       monkeypatch):
         """`paint` IS WHAT THE CHART DRAWS -- the same number the

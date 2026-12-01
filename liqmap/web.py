@@ -201,6 +201,13 @@ class Runtime:
         # WebSocket fan-out happen on the worker, never on the UI thread
         # and never inside a 16ms poll loop.
         self.ingest_hub = _IngestHub()
+        # WHICH HYBRID PAIR THE CHART IS DRAWING, per coin, written
+        # by `/api/chart` itself and read by the candle reading so
+        # the sentence and the candles are the same object. Not a
+        # setting: it is a record of what was last drawn, and it is
+        # meant to be lost on a restart rather than outlive the
+        # screen it describes.
+        self._chart_pair: dict[str, tuple[tuple[int, int], float]] = {}
         # Deterministic state engine sits on the worker thread.  It
         # reads tape.book (atomically rebound) and never takes a lock.
         self.state_engine = _StateEngine()
@@ -5271,6 +5278,28 @@ def create_app() -> FastAPI:
                 near = min(books, key=lambda k: (abs(int(k[0]) - _pair[0])
                                                  + abs(int(k[1]) - _pair[1])))
                 bld, _pair = books[near], (int(near[0]), int(near[1]))
+            # THE PAIR THE CHART IS ACTUALLY DRAWING, RECORDED HERE.
+            #
+            # THIS IS THE BUG THE READING HAD. The chart picks its
+            # pair from its own `sInt` selector; the reader picked
+            # one out of `fused_ticks`/`fused_ofi`, which is the
+            # STRATEGY's pair and defaults to 10,000x4,000. Chris
+            # watched a 5,000x2,000 chart while the sentence under
+            # it described a different builder -- so the words were
+            # wrong and the chirp never fired, because the bar it
+            # was timing closes on another series' counts.
+            #
+            # RECORDED WHERE THE CHART IS BUILT, not sent as another
+            # parameter and not stored as another setting. The
+            # request that draws the candles is the one thing that
+            # cannot be out of step with them, and it is already
+            # here. Switching the chart's dropdown moves the
+            # reading on the very next chart poll, with nothing to
+            # keep in sync.
+            try:
+                rt._chart_pair[str(coin)] = (_pair, time.time())
+            except Exception:                           # noqa: BLE001
+                pass
             rows = bld.rows(limit=n, include_live=True)
             if not rows:
                 return {**out, "interval": _fb.label(*_pair),
@@ -8288,8 +8317,28 @@ def create_app() -> FastAPI:
             lower = {}
             s_ = rt_.journal.settings(coin_)
             if books:
-                pair = (int(getattr(s_, "fused_ticks", 0) or 0),
-                        int(getattr(s_, "fused_ofi", 0) or 0))
+                # THE PAIR THE CHART IS SHOWING, FIRST.
+                #
+                # Chris: "im using the 5000tickx2000OFI hybrid
+                # chart ... i want something that can read that
+                # chart like a book". `fused_ticks`/`fused_ofi` is
+                # the STRATEGY's pair and defaults to
+                # 10,000x4,000 -- so the reading described a
+                # builder he was not looking at, and the chirp
+                # timed a bar that closes on another series'
+                # counts. `/api/chart` records what it drew; the
+                # settings are only the fallback for a page that
+                # has not drawn a hybrid chart yet.
+                pair = None
+                try:
+                    seen = rt_._chart_pair.get(str(coin_))
+                    if seen:
+                        pair = (int(seen[0][0]), int(seen[0][1]))
+                except Exception:                       # noqa: BLE001
+                    pair = None
+                if pair is None:
+                    pair = (int(getattr(s_, "fused_ticks", 0) or 0),
+                            int(getattr(s_, "fused_ofi", 0) or 0))
                 if pair not in PAIRS:
                     pair = DEFAULT_PAIR
                 bld = books.get(pair)
@@ -12715,7 +12764,8 @@ has to be running before the gate stops refusing.">spike
            is the headline; the rows underneath are its last
            sentence in detail. -->
       <div id="chartSay" class="say"
-        style="margin-bottom:4px;line-height:1.55">—</div>
+        style="display:inline-block;vertical-align:middle;
+               margin-bottom:4px;line-height:1.55">—</div>
       <!-- THE SIZE OF THE TICK CANDLE READ BESIDE IT. Chris:
            "all you had to do was add the tick candle reader on
            the side as a drop down that i could use with the dam
@@ -12732,9 +12782,14 @@ has to be running before the gate stops refusing.">spike
            falls back to the nearest size it has and says nothing
            about having done so, so an option with no builder
            reads as a different bar wearing the right label. -->
+      <!-- ON THE SAME LINE AS THE READING. Chris: "the drop
+           down that is a separate reader is supposed to be on the
+           same line as the candle reader so i can see them side by
+           side". It is a second reader sitting beside the first,
+           not a setting filed underneath it. -->
       <label class="thin"
-        style="display:block;margin-bottom:6px">tick candle read
-        beside it
+        style="display:inline-block;vertical-align:middle;
+               margin:0 0 4px 10px">
         <select id="jnlSayTick" onchange="jnlSet()"
           style="margin:0 4px">
           <option value="233">233T</option>
