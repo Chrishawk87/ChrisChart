@@ -134,6 +134,10 @@ globalThis.__probe = {
     for (const on of (flips || [])) { setExtra(on); out.push(__panels()); }
     return out;
   },
+  chartSay(d) {
+    paintChartSay(d);
+    return document.getElementById('chartSay').innerHTML;
+  },
   extraBox(on) {
     /* The box must follow the state in BOTH directions. Reading
        it only when hidden passes whatever the code does, because

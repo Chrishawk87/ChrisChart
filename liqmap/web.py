@@ -6929,6 +6929,58 @@ def create_app() -> FastAPI:
                              "state")}
                         for t in missing]
 
+                # ---- the chart, read out loud ----------------------
+                #
+                # Chris: "i want something that can read that chart
+                # like a book completely exactly what it is doing in
+                # real time ... i want this to read the chart itself
+                # ... say exactly whats happening its going down its
+                # going up its pulling back and so on", and on shape,
+                # the paragraph paired "with the stack under your
+                # timeframe 1,5, and 15M".
+                #
+                # FROM THE CHART'S OWN ROWS. `FusedBars.rows()` is
+                # the list `/api/chart` hands the renderer, so the
+                # bars described and the candles drawn are one thing.
+                # Three readings on this panel were parallel
+                # computations of something the chart was already
+                # drawing, and each eventually disagreed with it.
+                #
+                # BEST EFFORT. A reader that can take the panel down
+                # is worse than no reader -- the rule is what
+                # matters, and it does not need this to run.
+                try:
+                    from . import fusedsay as _fsay
+                    from .fusedbar import DEFAULT_PAIR, PAIRS
+
+                    _sv = getattr(rt, "ofi", None)
+                    _tp = getattr(_sv, "tape", None) if _sv else None
+                    _bk = getattr(_tp, "fusedbars", None) if _tp else None
+                    _rows = []
+                    if _bk:
+                        _s2 = j.settings(coin)
+                        _pk = (int(getattr(_s2, "fused_ticks", 0) or 0),
+                               int(getattr(_s2, "fused_ofi", 0) or 0))
+                        if _pk not in PAIRS:
+                            _pk = DEFAULT_PAIR
+                        _bb = _bk.get(_pk)
+                        if _bb is None and _bk:
+                            # THE NEAREST BUILT PAIR, exactly as the
+                            # chart route does it -- a builder made
+                            # now would start empty and stay useless
+                            # for as long as it took to fill.
+                            _bb = _bk[min(
+                                _bk, key=lambda k: (abs(int(k[0]) - _pk[0])
+                                                    + abs(int(k[1]) - _pk[1])))]
+                        if _bb is not None:
+                            _rows = _bb.rows(limit=60, include_live=True)
+                    out["chartsay"] = _fsay.read(
+                        _rows, (out["cascade"] or {}).get("rungs") or [])
+                except Exception as exc:               # noqa: BLE001
+                    out["chartsay"] = {
+                        "say": "", "building": False,
+                        "why": f"{type(exc).__name__}"}
+
                 # ---- and how the read GOT here ---------------------
                 #
                 # A COUNT, NEVER A PROBABILITY. Seven already-published
@@ -12564,6 +12616,13 @@ has to be running before the gate stops refusing.">spike
         weak buy, it is a row contradicting itself, and it is thrown out —
         that is what absorption looks like. Nothing above your timeframe
         takes part.</div>
+      <!-- THE CHART, READ OUT LOUD, ABOVE THE STACK IT IS PAIRED
+           WITH. Chris: "pairing the reading with the stack under
+           your timeframe 1,5, and 15M". It sits first because it
+           is the headline; the rows underneath are its last
+           sentence in detail. -->
+      <div id="chartSay" class="say"
+        style="margin-bottom:10px;line-height:1.55">—</div>
       <div id="cascSay" class="say" style="margin-bottom:10px">—</div>
       <div id="cascRows"></div>
       <!-- One line, directly under the fastest row. The seven readings
@@ -20477,8 +20536,45 @@ function paintJournal(d) {
   }
 }
 
+/* THE CHART, READ OUT LOUD.
+
+   Chris: "i just want something that can physically read it like
+   a book and say exactly whats happening its going down its going
+   up its pulling back and so on".
+
+   THE SENTENCES COME FROM THE SERVER, already written. The panel
+   does not decide what the chart is doing -- that is the whole
+   point of `fusedsay`, and a browser that phrased it itself would
+   be a second opinion about the same rows. All that happens here
+   is the state word getting its colour. */
+function paintChartSay(d) {
+  const el = $('chartSay');
+  if (!el) return;
+  const c = (d && d.chartsay) || {};
+  if (!c.say) {
+    el.innerHTML = '<span class="thin">'
+      + (c.why ? 'the reader could not run (' + esc(c.why) + ')'
+               : 'waiting for the chart')
+      + '</span>';
+    return;
+  }
+  /* THE STATE IN ITS OWN COLOUR, the sentence in plain ink. A
+     paragraph where every clause is coloured is a paragraph
+     nobody reads. */
+  const cls = c.state === 'up' ? 'long'
+            : c.state === 'down' ? 'short'
+            : c.state === 'pullback' ? 'warn' : '';
+  const word = c.state === 'pullback' ? 'PULLING BACK'
+             : c.state === 'nowhere' ? 'GOING NOWHERE'
+             : c.state ? 'GOING ' + esc(c.state).toUpperCase() : '';
+  el.innerHTML =
+      (word ? '<b class="' + cls + '">' + word + '</b> &middot; ' : '')
+    + '<span>' + esc(c.say) + '</span>';
+}
+
 function paintCascade(d) {
   paintStackStrip();
+  paintChartSay(d);
   const el = $('cascRows'), head = $('cascSay');
   if (!el) return;
   const C = (d && d.cascade) || {};
