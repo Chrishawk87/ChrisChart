@@ -177,6 +177,30 @@ globalThis.__probe = {
     paintJournal({journal: {settings: settings}});
     return String(document.getElementById(id).value);
   },
+  /* THE GATE'S FOLD. Returns what the box drew and whether the
+     explanation is open, after a given run of clicks -- so a test
+     reads the DOM the painter produced rather than its source.
+     NO BACKTICKS IN HERE -- this probe lives inside a template
+     literal and one would end it. */
+  fgFold(fg, clicks) {
+    try { localStorage.removeItem('liqmap_fgwhy'); } catch (e) {}
+    _fgWhy = false;
+    paintFusedGate(fg);
+    const out = [];
+    const read = () => {
+      const w = document.getElementById('fgWhy');
+      const b = document.getElementById('fgWhyBtn');
+      return {html: document.getElementById('jnlFusedGate').innerHTML,
+              open: _fgWhy, label: String(b ? b.textContent : '')};
+    };
+    out.push(read());
+    for (let i = 0; i < (clicks || 0); i++) {
+      fgWhyToggle();
+      paintFusedGate(fg);
+      out.push(read());
+    }
+    return out;
+  },
   jnlQuery(id, value) {
     document.getElementById(id).value = String(value);
     let got = '';

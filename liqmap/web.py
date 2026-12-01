@@ -12886,33 +12886,22 @@ has to be running before the gate stops refusing.">spike
         border-top:1px solid rgba(255,255,255,.12)">
         <h3 style="margin:0 0 8px">Trades on this rule
           <span class="stamp" id="jnlMode"></span></h3>
-        <div class="msg" style="margin-bottom:8px"><b>The OFI candle
-          decides.</b> Up when the candle is green, down when it is
-          red &mdash; the imbalance of the bar in progress.
-          <b>The 15-minute window decides.</b> A trade opens when all
-          three of that window agree &mdash; its mid-price candle, its
-          net OFI and its net CVD, every one rebuilt from the raw
-          events. One trade per direction per window, and it is held
-          until the window agrees the <b>other</b> way, or your target
-          or stop. Pick 5 or 15 minutes above &mdash; both run all the
-          time, so switching never costs you a window. It exits when
-          price <b>diverges</b> from the lean &mdash; that is the take
-          profit &mdash; or when the candle flips. A turn the
-          <b>CVD has not followed</b> is a suspect turn and is not
-          traded: the OFI says book pressure changed direction, the
-          CVD since that moment says whether aggressive size actually
-          went with it.
-          It holds until the candle reads the <b>other</b> way &mdash;
-          going flat is not an exit, because closing on that was
-          giving back about a tick every time. <b>One trade per OFI
-          candle.</b>
-          The 15m, 5m and 1m are shown below but do not vote: they
-          only <b>veto</b>, and only when all three point the other
-          way. A tick is 0.25 and <b>$12.50</b>. These are logged
+        <!-- THE LONG EXPLANATION IS GONE. Chris: "lets hide the
+             large paragraph under trades on this rule". It
+             described the rule at a length nobody re-reads once
+             they know it, and it pushed everything that changes
+             below the fold.
+
+             ONE LINE OF IT STAYS, and it is the one that is not
+             an explanation: this column LOGS trades, it does not
+             place them. That claim is the difference between a
+             record and an order, and a panel with an AUTO button
+             on it must not be ambiguous about which it is -- so
+             it is not something to fold away for space. -->
+        <div class="msg" style="margin-bottom:8px">These are logged
           trades, not placed ones &mdash; <b>nothing here reaches
-          Ironbeam</b>. On AUTO the journal opens and closes its own
-          rows on the rule, with your take profit and stop loss; the
-          order at the broker is still yours to place.</div>
+          Ironbeam</b>. AUTO writes the rows itself; the order is
+          still yours to place.</div>
         <div id="jnlAgree" class="say" style="margin-bottom:10px">—</div>
         <!-- THE TWO GATES, ALONE. Chris: "i also want these 2 to be
              in its own window all alone". It is its own box and it
@@ -19314,6 +19303,37 @@ function paintFootGate(FG) {
                   + esc(FG.sized) + '</div>' : '');
 }
 
+/* THE GATE'S READING, FOLDED AWAY UNDER ITS OWN LEGS.
+
+   Chris: "lets also collapse the portion of the reading that sits
+   under OFI,TICK, TURNING portion that will immediately bring the
+   auto trader up to sit right under the OFI , tick and turning
+   portion".
+
+   THE LEGS ROW STAYS AND ONLY THE PROSE FOLDS. The row is the
+   reading; the paragraphs under it say why a leg is blocking,
+   which is worth exactly one click on the occasion a trade does
+   not open and worth no screen space on every other poll.
+
+   THE STATE IS HELD HERE, NOT IN THE DOM. This painter rewrites
+   the whole box on every print, so an open panel would slam shut
+   on the next one. */
+let _fgWhy = false;
+try { _fgWhy = localStorage.getItem('liqmap_fgwhy') === '1'; }
+catch (e) {}
+
+function fgWhyToggle() {
+  _fgWhy = !_fgWhy;
+  try { localStorage.setItem('liqmap_fgwhy', _fgWhy ? '1' : '0'); }
+  catch (e) {}
+  /* MOVED HERE RATHER THAN REPAINTED. The next poll will draw it
+     from `_fgWhy` anyway; doing it now means the click lands
+     immediately instead of up to a second later. */
+  const el = $('fgWhy'), t = $('fgWhyBtn');
+  if (el) el.style.display = _fgWhy ? 'block' : 'none';
+  if (t) t.textContent = _fgWhy ? 'hide why' : 'why';
+}
+
 function paintFusedGate(FG) {
   const box = $('jnlFusedGate');
   if (!box) return;
@@ -19469,6 +19489,12 @@ function paintFusedGate(FG) {
         ? leg(esc(FG.tf2.name || 'tf') + ' candle', FG.tf2.dir)
         : '')
     + '</div>'
+    + '<div style="margin:2px 0 0"><a id="fgWhyBtn" class="thin"'
+      + ' onclick="fgWhyToggle()" style="cursor:pointer;'
+      + 'text-decoration:underline">'
+      + (_fgWhy ? 'hide why' : 'why') + '</a></div>'
+    + '<div id="fgWhy" style="display:'
+      + (_fgWhy ? 'block' : 'none') + '">'
     /* THE FILTER, DRAWN WHETHER OR NOT IT IS ON. A filter that is
        invisible when switched off reads as one that is not there,
        and then a trade it would have blocked looks like the rule
@@ -19958,6 +19984,7 @@ function paintFusedGate(FG) {
           + '<b style="color:var(--dim)">MEASURED</b> &mdash; '
           + esc(FG.reach.say || '') + '</div>'
         : '')
+    + '</div>'
     + '</div>';
 
   box.innerHTML = head + body;

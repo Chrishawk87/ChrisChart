@@ -4510,7 +4510,19 @@ class TestYouCanSeeWhichChartItRead:
         assert 'class="thin">tick chart <b>DOWN</b>' in html, \
             "the tick chart line is not drawn as a visible row"
         assert "310 of 1,500 prints" in html
-        assert "display:none" not in html
+        # THE FOLD IS THE ONLY THING HIDING ANYTHING.
+        #
+        # This used to read `"display:none" not in html`, and the
+        # claim behind it was that no row is hidden by accident.
+        # Chris then asked for the prose under the legs to
+        # collapse -- "lets also collapse the portion of the
+        # reading that sits under OFI,TICK, TURNING" -- so these
+        # rows are now deliberately inside that fold. The original
+        # claim still holds everywhere else, and is worth more
+        # stated this way: exactly one hidden element, and it is
+        # the fold.
+        assert html.count("display:none") == 1, html.count("display:none")
+        assert 'id="fgWhy" style="display:none"' in html
 
     def test_the_four_thousand_size_exists(self):
         from liqmap.journal import _snap_ofi_bar

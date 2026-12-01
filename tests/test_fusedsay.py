@@ -1281,3 +1281,93 @@ class TestAMissingBlockIsNoNews:
         src = (SRC / "web.py").read_text()
         i = src.index('out["journal"] = {"error": f"{type(exc).__name__}')
         assert '"chartsay"' in src[i:i + 700]
+
+
+class TestTheRulePanelIsTrimmed:
+    """Chris: "lets hide the large paragraph under trades on this
+    rule ... lets also collapse the portion of the reading that
+    sits under OFI,TICK, TURNING portion that will immediately
+    bring the auto trader up to sit right under the OFI , tick and
+    turning portion"."""
+
+    def test_the_long_paragraph_is_off_the_page(self, client):
+        page = client.get("/", headers={"Authorization": "Bearer t0ken"}).text
+        i = page.index('id="jnlBox"')
+        blk = page[i:page.index('id="jnlOpen"', i)]
+        # THE EXPLANATION IS GONE -- three sentences that only
+        # appeared in it.
+        flat = " ".join(blk.split())
+        for phrase in ("The OFI candle decides",
+                       "they only <b>veto</b>",
+                       "A tick is 0.25",
+                       "One trade per direction per window"):
+            assert phrase not in flat, phrase
+
+    def test_the_safety_line_is_not_hidden_with_it(self, client):
+        """THE ONE LINE THAT IS NOT AN EXPLANATION.
+
+        This column LOGS trades; it does not place them. A panel
+        with an AUTO button on it must not be ambiguous about
+        which it is, so that sentence is not something to fold
+        away for space.
+        """
+        page = client.get("/", headers={"Authorization": "Bearer t0ken"}).text
+        i = page.index('id="jnlBox"')
+        blk = page[i:page.index('id="jnlOpen"', i)]
+        flat = " ".join(blk.split())
+        assert "<b>nothing here reaches Ironbeam</b>" in flat
+        # AND IT IS NOT BEHIND THE FOLD -- that is drawn by the
+        # painter, into a different element entirely.
+        assert 'id="fgWhy"' not in blk
+
+    def test_the_gate_reading_folds_and_the_legs_stay(self, page_js):
+        """THE ROW IS THE READING; the prose under it is the why.
+        Folding the row would be hiding the answer."""
+        from tests.test_stack_strip import run_js
+        from tests.test_bounce_check import TestItRenders as B
+        from tests.test_fused_gate import TestThePanelActuallyRenders as P
+
+        fg = {**P.BAR, **B.BASE, "htf": dict(B.HTF)}
+        shut, open_ = run_js(page_js, "fgFold", fg, 1)
+
+        # CLOSED BY DEFAULT, and the legs are still drawn.
+        assert shut["open"] is False
+        assert '>why</a>' in shut["html"], shut["html"][:400]
+        assert 'display:none' in shut["html"]
+        for leg in ("outer (OFI)", "inner (tick)", "turning"):
+            assert leg in shut["html"], leg
+
+        # ONE CLICK OPENS IT, and the prose is what appears.
+        assert open_["open"] is True
+        assert '>hide why</a>' in open_["html"]
+        assert 'id="fgWhy" style="display:block"' in open_["html"]
+        for leg in ("outer (OFI)", "inner (tick)", "turning"):
+            assert leg in open_["html"], leg
+
+    def test_the_prose_is_inside_the_fold_not_outside_it(self, page_js):
+        """OR NOTHING MOVES. A fold that closes over an empty div
+        leaves the auto trader exactly where it was, and the test
+        above passes either way."""
+        from tests.test_stack_strip import run_js
+        from tests.test_bounce_check import TestItRenders as B
+        from tests.test_fused_gate import TestThePanelActuallyRenders as P
+
+        fg = {**P.BAR, **B.BASE, "htf": dict(B.HTF)}
+        shut = run_js(page_js, "fgFold", fg, 0)[0]
+        html = shut["html"]
+        fold = html[html.index('id="fgWhy"'):]
+        head = html[:html.index('id="fgWhy"')]
+        # THE BOUNCE PROSE IS UNDER THE FOLD, the legs are above it.
+        assert "would have stopped" in fold, fold[:300]
+        assert "would have stopped" not in head
+        assert "turning" in head
+        # AND THE LEGS ROW IS CLOSED BEFORE THE TOGGLE.
+        #
+        # Dropping that one closing tag leaves the fold nested
+        # INSIDE the flex row, so it folds as a flex child and the
+        # row's layout goes with it. Every other assertion here
+        # passes either way -- the legs are still above the fold
+        # and the prose still inside it.
+        flat = " ".join(head.split())
+        assert '</div> <div style="margin:2px 0 0">' in flat \
+            or '</div><div style="margin:2px 0 0">' in flat, flat[-300:]
