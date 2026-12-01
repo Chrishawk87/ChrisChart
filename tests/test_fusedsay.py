@@ -259,9 +259,9 @@ class TestItChangesNothing:
 class TestItReachesThePanel:
     def test_the_route_reads_the_renderers_rows(self):
         src = (SRC / "web.py").read_text()
-        i = src.index("what the candle is doing")
-        seg = src[i:src.index("and how the read GOT here", i)]
-        assert "_bb.rows(" in seg and "include_live=True" in seg
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
+        assert "bld.rows(" in seg and "include_live=True" in seg
         assert "fusedbars" in seg
 
     def test_the_route_only_fetches_what_it_reads(self):
@@ -269,23 +269,25 @@ class TestItReachesThePanel:
         fetched. Sixty rows were being pulled every poll for a
         sentence about one."""
         src = (SRC / "web.py").read_text()
-        i = src.index("what the candle is doing")
-        seg = src[i:src.index("and how the read GOT here", i)]
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
         assert "rows(limit=2, include_live=True)" in seg
 
     def test_the_route_snaps_to_a_built_pair_like_the_chart_does(self):
         src = (SRC / "web.py").read_text()
-        i = src.index("what the candle is doing")
-        seg = src[i:src.index("and how the read GOT here", i)]
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
         assert "DEFAULT_PAIR" in seg and "PAIRS" in seg
 
     def test_the_route_cannot_take_the_panel_down(self):
         src = (SRC / "web.py").read_text()
-        i = src.index("what the candle is doing")
-        seg = src[i:src.index("and how the read GOT here", i)]
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
         assert "except Exception as exc:" in seg
-        assert seg.count('"chartsay"') >= 2, \
-            "the failure path does not set the block"
+        # THE HELPER RETURNS THE BLOCK on both paths, so the
+        # count is of returns rather than of the key name.
+        assert seg.count("return {") >= 2, \
+            "the failure path does not return a block"
 
     def test_it_sits_above_the_stack_rows(self):
         """HIS PAIRING IS POSITIONAL. The 1m, 5m and 15m rows are
@@ -419,7 +421,7 @@ class TestTheRouteRunsWithFusedBarsPresent:
                        params={"coin": "ES", "interval": "15m",
                                "timeframes": "15m,5m,1m"},
                        headers={"Authorization": "Bearer t0ken"}).json()
-        cs = d.get("chartsay") or {}
+        cs = ((d.get("journal") or {}).get("chartsay")) or {}
         assert not cs.get("why"), cs.get("why")
         assert cs.get("state") in ("up", "down", "up_pullback",
                                    "down_pullback", "nowhere", "")
@@ -435,7 +437,7 @@ class TestTheRouteRunsWithFusedBarsPresent:
                        params={"coin": "ES", "interval": "15m",
                                "timeframes": "15m,5m,1m"},
                        headers={"Authorization": "Bearer t0ken"}).json()
-        cs = d.get("chartsay") or {}
+        cs = ((d.get("journal") or {}).get("chartsay")) or {}
         assert cs.get("say")
         if cs.get("building"):
             assert cs.get("word"), cs
@@ -455,25 +457,31 @@ class TestTheRouteRunsWithFusedBarsPresent:
                        params={"coin": "ES", "interval": "15m",
                                "timeframes": "15m,5m,1m"},
                        headers={"Authorization": "Bearer t0ken"}).json()
-        assert not (d.get("chartsay") or {}).get("why")
+        assert not (((d.get("journal") or {})
+                     .get("chartsay")) or {}).get("why")
 
     def test_the_failure_path_carries_the_message_not_just_the_type(self):
         """"NameError" NAMES THE SHAPE OF THE BUG AND NOT THE BUG.
         `NameError: name 'j' is not defined` is the whole
         diagnosis, and it was one word away."""
         src = (SRC / "web.py").read_text()
-        i = src.index("what the candle is doing")
-        seg = src[i:src.index("and how the read GOT here", i)]
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
         assert '"why": f"{type(exc).__name__}: {exc}"' in seg
 
     def test_the_route_does_not_borrow_a_name_it_does_not_own(self):
         """THE FIFTH TIME THIS SHAPE HAS SHIPPED HERE. `rt` is the
         closure's; `j` is not."""
         src = (SRC / "web.py").read_text()
-        i = src.index("what the candle is doing")
-        seg = src[i:src.index("and how the read GOT here", i)]
-        assert "rt.journal.settings(coin)" in seg
-        assert "j.settings(" not in seg
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
+        # The helper takes the coin as a parameter, so the
+        # journal is reached through `rt_` -- the closure's own
+        # handle. `j` is a local of two other routes and has
+        # never existed on this path.
+        assert "rt_.journal.settings(coin_)" in seg
+        assert "\nj.settings(" not in seg
+        assert " j.settings(" not in seg
 
 
 class TestItChirpsOnANewCandle:
@@ -591,3 +599,165 @@ class TestItChirpsOnANewCandle:
         i = src.index("function setChirp(on)")
         seg = src[i:src.index("function chirpFor", i)]
         assert "resume()" in seg
+
+
+class TestItIsOnTheFastPath:
+    """Chris: "the reading is super slow in fast markets".
+
+    IT WAS. The block sat at the top level of `/api/read`, which
+    the page polls once a SECOND and skips entirely while a
+    previous call is still in flight -- so in a fast market the
+    sentence described a candle seconds old.
+
+    The journal block is already pushed down /ws/live by the
+    stepper on every print. Moving the reading inside it makes it
+    arrive at the speed of the tape. Nothing new is polled and
+    nothing new is computed; only the carrier changed.
+    """
+
+    def test_the_reading_rides_in_the_journal_block(self):
+        src = (SRC / "web.py").read_text()
+        i = src.index('"chartsay": _chart_say(rt_, coin_)')
+        # Inside the journal block's own dict, not the route's.
+        head = src.rindex("def _journal_step_un", 0, i)
+        assert head > 0
+
+    def test_the_stepper_pushes_that_block_on_every_print(self):
+        """THE CHANNEL THAT ALREADY MOVES AT TAPE SPEED. If this
+        stops being true the reading is back on a timer and the
+        complaint comes back."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("def _push(self, coin: str, out) -> None:")
+        seg = src[i:i + 900]
+        assert '"kind": "journal"' in seg and '"journal": out' in seg
+
+    def test_the_socket_frame_repaints_it(self):
+        """THE BLOCK WAS ALREADY ARRIVING ON EVERY PRINT AND
+        NOTHING WAS DRAWING IT. `paintCascade` runs only on the
+        one-second poll; `paintJournal` is what the socket
+        calls."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("function paintJournal(d) {")
+        assert "paintChartSay(d);" in src[i:i + 900]
+
+    def test_the_painter_reads_either_carrier(self, page_js):
+        """ONE PAINTER, TWO CARRIERS, NEVER TWO PAINTERS. A frame
+        from the socket and one from the poll must land in the
+        same place."""
+        from tests.test_stack_strip import run_js
+        block = {"word": "GOING DOWN", "way": "down", "state": "down",
+                 "off": 0.0, "say": "going down", "building": True,
+                 "bar_ts": 5.0}
+        assert "GOING DOWN" in run_js(page_js, "chartSay",
+                                      {"chartsay": block})
+        assert "GOING DOWN" in run_js(page_js, "chartSay",
+                                      {"journal": {"chartsay": block}})
+
+    def test_it_is_not_computed_twice(self):
+        """ONE CALL SITE. A second would run the whole reading
+        again on every poll for a block nobody reads."""
+        src = (SRC / "web.py").read_text()
+        # The definition is one of the two matches, so the call
+        # sites are counted on their own.
+        assert src.count('"chartsay": _chart_say(') == 1
+        assert src.count("_chart_say(rt_") == 2
+
+
+class TestTheLowerTimeframeCell:
+    """Chris: "right on side of where it says going down or pull
+    back or whatever we are going to add a section like we have on
+    the fused bar where it shows like the 1000T candle then it
+    says up or down using that like a lower timeframe reading"."""
+
+    def test_the_route_reads_the_tick_bars_own_colour(self):
+        """`paint` IS WHAT THE CHART DRAWS -- the same number the
+        inner fused row mirrors, so the two cannot disagree."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
+        assert "_tick_now(rt_, per_bar=tb)" in seg
+        assert 't.get("paint")' in seg
+
+    def test_it_follows_the_size_he_has_set(self):
+        src = (SRC / "web.py").read_text()
+        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
+        seg = src[i:src.index("\n    def ", i + 10)]
+        assert 'getattr(s_, "fused_tick_bar", 1000)' in seg
+
+    def test_the_cell_renders_beside_the_word(self, page_js):
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSay",
+                     {"journal": {"chartsay": {
+                         "word": "GOING DOWN", "way": "down",
+                         "state": "down", "off": 0.0,
+                         "say": "going down", "building": True,
+                         "bar_ts": 5.0,
+                         "lower": {"per_bar": 1000, "dir": "up",
+                                   "prints": 420}}}})
+        assert "GOING DOWN" in out
+        assert "1,000T" in out
+        assert "UP" in out
+
+    def test_the_two_readings_keep_their_own_colours(self, page_js):
+        """THEY DISAGREE OFTEN AND LEGITIMATELY -- that is the
+        point of a lower timeframe. One colour for both would
+        hide exactly the case worth seeing."""
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSay",
+                     {"journal": {"chartsay": {
+                         "word": "GOING DOWN", "way": "down",
+                         "state": "down", "off": 0.0, "say": "x",
+                         "building": True, "bar_ts": 5.0,
+                         "lower": {"per_bar": 1000, "dir": "up"}}}})
+        assert 'class="short">GOING DOWN' in out
+        assert 'class="long">UP' in out
+
+    def test_the_cell_shows_the_size_it_actually_read(self, page_js):
+        """A CONSTANT HERE draws "1,000T" over whatever size you
+        set, and the label would be describing a different bar
+        from the direction beside it. The render test used 1,000,
+        so faking 1,000 was invisible."""
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSay",
+                     {"journal": {"chartsay": {
+                         "word": "GOING UP", "way": "up", "state": "up",
+                         "off": 0.0, "say": "x", "building": True,
+                         "bar_ts": 5.0,
+                         "lower": {"per_bar": 2500, "dir": "down"}}}})
+        assert "2,500T" in out
+        assert "1,000T" not in out
+
+    def test_a_blank_lower_reading_is_a_dash_not_a_direction(self, page_js):
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSay",
+                     {"journal": {"chartsay": {
+                         "word": "GOING UP", "way": "up", "state": "up",
+                         "off": 0.0, "say": "x", "building": True,
+                         "bar_ts": 5.0,
+                         "lower": {"per_bar": 1000, "dir": ""}}}})
+        assert "1,000T" in out
+        assert "&mdash;" in out
+
+    def test_no_lower_block_draws_no_cell(self, page_js):
+        """AN OLDER SERVER must not leave an empty box on the
+        line."""
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSay",
+                     {"journal": {"chartsay": {
+                         "word": "GOING UP", "way": "up", "state": "up",
+                         "off": 0.0, "say": "x", "building": True,
+                         "bar_ts": 5.0}}})
+        assert "GOING UP" in out
+        assert "T</span>" not in out
+
+    def test_it_reaches_the_payload_live(self, client, monkeypatch):
+        from tests.test_cme_panels import _cme
+        rt, tape = _cme(monkeypatch)
+        TestTheRouteRunsWithFusedBarsPresent._with_bars(rt, tape)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        cs = ((d.get("journal") or {}).get("chartsay")) or {}
+        assert not cs.get("why"), cs.get("why")
+        assert "lower" in cs

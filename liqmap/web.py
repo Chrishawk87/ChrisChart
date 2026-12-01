@@ -6929,70 +6929,6 @@ def create_app() -> FastAPI:
                              "state")}
                         for t in missing]
 
-                # ---- what the candle is doing ----------------------
-                #
-                # Chris: "all i care about is what the candle is
-                # doing thats all is it going up down is it down
-                # but pulling back or up and pulling back, this is
-                # a intrabar reading just like it would read a
-                # normal candle".
-                #
-                # FOUR WORDS, FROM THE CHART'S OWN ROW.
-                # `FusedBars.rows()` is the list `/api/chart` hands
-                # the renderer, so the candle described and the
-                # candle drawn are one object. Three readings on
-                # this panel were parallel computations of
-                # something the chart was already drawing, and each
-                # eventually disagreed with it.
-                #
-                # BEST EFFORT. A reader that can take the panel
-                # down is worse than no reader -- the rule is what
-                # matters and it does not need this to run.
-                try:
-                    from . import fusedsay as _fsay
-                    from .fusedbar import DEFAULT_PAIR, PAIRS
-
-                    _sv = getattr(rt, "ofi", None)
-                    _tp = getattr(_sv, "tape", None) if _sv else None
-                    _bk = getattr(_tp, "fusedbars", None) if _tp else None
-                    _rows = []
-                    if _bk:
-                        # `rt.journal`, NOT `j`. `j` is a local of
-                        # two OTHER routes in this file and has never
-                        # existed here -- and because the only line
-                        # that read it sits behind `if _bk:`, it
-                        # raised nothing until a fused bar existed.
-                        # Every test passed; the live page said
-                        # NameError.
-                        _s2 = rt.journal.settings(coin)
-                        _pk = (int(getattr(_s2, "fused_ticks", 0) or 0),
-                               int(getattr(_s2, "fused_ofi", 0) or 0))
-                        if _pk not in PAIRS:
-                            _pk = DEFAULT_PAIR
-                        _bb = _bk.get(_pk)
-                        if _bb is None and _bk:
-                            # THE NEAREST BUILT PAIR, exactly as the
-                            # chart route does it -- a builder made
-                            # now would start empty and stay useless
-                            # for as long as it took to fill.
-                            _bb = _bk[min(
-                                _bk, key=lambda k: (abs(int(k[0]) - _pk[0])
-                                                    + abs(int(k[1]) - _pk[1])))]
-                        if _bb is not None:
-                            # ONLY THE LIVE BAR IS READ, so only the
-                            # live bar is fetched.
-                            _rows = _bb.rows(limit=2, include_live=True)
-                    out["chartsay"] = _fsay.read(_rows)
-                except Exception as exc:               # noqa: BLE001
-                    # THE MESSAGE, NOT JUST THE TYPE. "NameError"
-                    # names the shape of the bug and not the bug;
-                    # `NameError: name 'j' is not defined` is the
-                    # whole diagnosis, and it was one word away.
-                    out["chartsay"] = {
-                        "say": "", "word": "", "state": "",
-                        "building": False,
-                        "why": f"{type(exc).__name__}: {exc}"}
-
                 # ---- and how the read GOT here ---------------------
                 #
                 # A COUNT, NEVER A PROBABILITY. Seven already-published
@@ -8241,6 +8177,83 @@ def create_app() -> FastAPI:
                     "why": why}
         except Exception as exc:                        # noqa: BLE001
             return {**blank, "why": f"{type(exc).__name__}"}
+
+    def _chart_say(rt_, coin_: str) -> dict:
+        """What the candle on the hybrid chart is doing.
+
+        Chris: "all i care about is what the candle is doing thats
+        all ... this is a intrabar reading just like it would read
+        a normal candle", and then "the reading is super slow in
+        fast markets".
+
+        IT LIVES IN THE JOURNAL BLOCK, which the stepper pushes
+        down /ws/live on every print. It used to sit at the top
+        level of `/api/read`, polled once a second and skipped
+        whenever the previous call was still in flight -- so in a
+        fast market the sentence was describing a candle several
+        seconds old. Same reading, same cost; it just rides the
+        channel that already moves at the speed of the tape.
+
+        FROM THE CHART'S OWN ROWS. `FusedBars.rows()` is the list
+        `/api/chart` hands the renderer, so the candle described
+        and the candle drawn are one object. Three readings on
+        this panel were parallel computations of something the
+        chart was already drawing, and each eventually disagreed
+        with it.
+
+        AND A LOWER TIMEFRAME BESIDE IT. Chris: "right on side of
+        where it says going down or pull back or whatever we are
+        going to add a section like we have on the fused bar where
+        it shows like the 1000T candle then it says up or down
+        using that like a lower timeframe reading". The tick bar's
+        own colour, read the same way the inner fused row is.
+
+        BEST EFFORT. A reader that can take the panel down is
+        worse than no reader -- the rule does not need this.
+        """
+        from . import fusedsay as _fsay
+        from .fusedbar import DEFAULT_PAIR, PAIRS
+
+        try:
+            svc = getattr(rt_, "ofi", None)
+            tape = getattr(svc, "tape", None) if svc else None
+            books = getattr(tape, "fusedbars", None) if tape else None
+            rows = []
+            lower = {}
+            s_ = rt_.journal.settings(coin_)
+            if books:
+                pair = (int(getattr(s_, "fused_ticks", 0) or 0),
+                        int(getattr(s_, "fused_ofi", 0) or 0))
+                if pair not in PAIRS:
+                    pair = DEFAULT_PAIR
+                bld = books.get(pair)
+                if bld is None and books:
+                    # THE NEAREST BUILT PAIR, exactly as the chart
+                    # route does it -- a builder made now would
+                    # start empty and stay useless for as long as
+                    # it took to fill.
+                    bld = books[min(
+                        books, key=lambda k: (abs(int(k[0]) - pair[0])
+                                              + abs(int(k[1]) - pair[1])))]
+                if bld is not None:
+                    # ONLY THE LIVE BAR IS READ, so only the live
+                    # bar is fetched.
+                    rows = bld.rows(limit=2, include_live=True)
+            out_ = _fsay.read(rows)
+            # THE LOWER TIMEFRAME, BESIDE IT. `_tick_now` snaps an
+            # unknown size to the nearest it has, and `paint` is
+            # the tick candle's own colour -- the same number the
+            # inner fused row mirrors, so the two cannot disagree.
+            tb = int(getattr(s_, "fused_tick_bar", 1000) or 1000)
+            t = _tick_now(rt_, per_bar=tb) or {}
+            lower = {"per_bar": int(t.get("per_bar") or tb),
+                     "dir": str(t.get("paint") or ""),
+                     "prints": int(t.get("prints") or 0)}
+            return {**out_, "lower": lower}
+        except Exception as exc:                        # noqa: BLE001
+            return {"say": "", "word": "", "state": "", "way": "",
+                    "off": 0.0, "bar_ts": 0.0, "building": False,
+                    "lower": {}, "why": f"{type(exc).__name__}: {exc}"}
 
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
                     bounce: float | None = None,
@@ -10022,6 +10035,17 @@ def create_app() -> FastAPI:
                 else {**_shown,
                     "decides": False, "entry": "", "strategy": strat,
                     "strategy_label": jn.STRATEGIES.get(strat, strat)}),
+            # THE CANDLE READING, ON THE EVENT-DRIVEN PATH.
+            #
+            # Chris: "the reading is super slow in fast markets".
+            # It was: the block sat at the top level of /api/read,
+            # which the page polls once a SECOND and skips entirely
+            # while a previous call is still in flight. The journal
+            # block is already pushed down /ws/live by the stepper
+            # on every print, so moving the reading inside it makes
+            # it arrive at the speed the tape moves rather than the
+            # speed of a timer. Nothing new is polled.
+            "chartsay": _chart_say(rt_, coin_),
             "quote": jn_quote.read(
                 (lambda _s: getattr(getattr(_s, "tape", None), "book", None))
                 (getattr(rt_, "ofi", None)), _last or px, _age),
@@ -20270,6 +20294,13 @@ function paintJournal(d) {
      so the bar cannot announce a signal the column does not show. */
   try { checkFusionAlert((d && d.journal) || {}); } catch (e) {}
 
+  /* AND THE CANDLE READING, because this painter is the one the
+     SOCKET calls. `paintCascade` only runs on the one-second
+     poll, so leaving the reading there alone was the whole of
+     "the reading is super slow in fast markets" -- the block was
+     already arriving on every print and nothing was drawing it. */
+  try { paintChartSay(d); } catch (e) {}
+
   const J = (d && d.journal) || null;
   _jnlLast = J;
   const box = $('jnlBox');
@@ -20644,7 +20675,12 @@ function chirpNote() {
 function paintChartSay(d) {
   const el = $('chartSay');
   if (!el) return;
-  const c = (d && d.chartsay) || {};
+  /* IT ARRIVES INSIDE THE JOURNAL BLOCK NOW, which the socket
+     pushes on every print. The top-level key is still read so a
+     frame from the one-second poll, or an older server, still
+     paints -- one painter, two carriers, never two painters. */
+  const c = (d && (d.chartsay
+                   || ((d.journal || {}).chartsay))) || {};
   chirpFor(c);
   chirpNote();
   if (!c.word) {
@@ -20661,6 +20697,23 @@ function paintChartSay(d) {
      without reading as opposite directions. */
   const cls = c.way === 'up' ? 'long' : c.way === 'down' ? 'short' : '';
   const back = String(c.state || '').indexOf('pullback') >= 0;
+  /* THE LOWER TIMEFRAME, RIGHT BESIDE IT. Chris: "add a
+     section like we have on the fused bar where it shows like
+     the 1000T candle then it says up or down using that like a
+     lower timeframe reading". Its own cell, so the two readings
+     are never mistaken for one sentence. */
+  const L = c.lower || {};
+  const lcls = L.dir === 'up' ? 'long' : L.dir === 'down' ? 'short' : '';
+  const lower = Number(L.per_bar || 0)
+    ? '<span style="display:inline-block;margin-left:14px;'
+      + 'padding-left:14px;border-left:1px solid var(--line)">'
+      + '<span class="thin">' + Number(L.per_bar).toLocaleString()
+      + 'T</span> '
+      + (L.dir
+          ? '<b class="' + lcls + '">' + esc(L.dir).toUpperCase() + '</b>'
+          : '<b style="color:var(--dim)">&mdash;</b>')
+      + '</span>'
+    : '';
   el.innerHTML =
       '<b class="' + cls + '"' + (back ? ' style="opacity:.75"' : '')
     + '>' + esc(c.word) + '</b>'
@@ -20668,7 +20721,8 @@ function paintChartSay(d) {
         ? ' <span class="thin">' + Number(c.off).toFixed(0)
           + ' ticks off its ' + (c.way === 'up' ? 'high' : 'low')
           + '</span>'
-        : '');
+        : '')
+    + lower;
 }
 
 function paintCascade(d) {
