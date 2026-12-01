@@ -6957,7 +6957,14 @@ def create_app() -> FastAPI:
                     _bk = getattr(_tp, "fusedbars", None) if _tp else None
                     _rows = []
                     if _bk:
-                        _s2 = j.settings(coin)
+                        # `rt.journal`, NOT `j`. `j` is a local of
+                        # two OTHER routes in this file and has never
+                        # existed here -- and because the only line
+                        # that read it sits behind `if _bk:`, it
+                        # raised nothing until a fused bar existed.
+                        # Every test passed; the live page said
+                        # NameError.
+                        _s2 = rt.journal.settings(coin)
                         _pk = (int(getattr(_s2, "fused_ticks", 0) or 0),
                                int(getattr(_s2, "fused_ofi", 0) or 0))
                         if _pk not in PAIRS:
@@ -6977,10 +6984,14 @@ def create_app() -> FastAPI:
                             _rows = _bb.rows(limit=2, include_live=True)
                     out["chartsay"] = _fsay.read(_rows)
                 except Exception as exc:               # noqa: BLE001
+                    # THE MESSAGE, NOT JUST THE TYPE. "NameError"
+                    # names the shape of the bug and not the bug;
+                    # `NameError: name 'j' is not defined` is the
+                    # whole diagnosis, and it was one word away.
                     out["chartsay"] = {
                         "say": "", "word": "", "state": "",
                         "building": False,
-                        "why": f"{type(exc).__name__}"}
+                        "why": f"{type(exc).__name__}: {exc}"}
 
                 # ---- and how the read GOT here ---------------------
                 #
@@ -12623,7 +12634,19 @@ has to be running before the gate stops refusing.">spike
            is the headline; the rows underneath are its last
            sentence in detail. -->
       <div id="chartSay" class="say"
-        style="margin-bottom:10px;line-height:1.55">—</div>
+        style="margin-bottom:4px;line-height:1.55">—</div>
+      <!-- THE CHIRP, ON A NEW CANDLE. Chris: "it doesnt chirp or
+           alert when a new candle is formed at all". ON by
+           default, because he asked for it; a switch, because an
+           alert nobody can silence gets the tab muted and then
+           nothing works. -->
+      <label class="thin" title="a two-tone chirp the moment a new
+             candle opens on the hybrid chart"
+        style="display:block;margin-bottom:10px;cursor:pointer"
+        ><input type="checkbox" id="barChirp" checked
+          onchange="setChirp(this.checked)" style="margin-right:6px"
+          >chirp on a new candle<span id="chirpNote"
+          class="thin"></span></label>
       <div id="cascSay" class="say" style="margin-bottom:10px">—</div>
       <div id="cascRows"></div>
       <!-- One line, directly under the fastest row. The seven readings
@@ -17241,6 +17264,13 @@ function restoreTab() {
   /* BEFORE THE FIRST PAINT OF THE DASHBOARD, not after. Applied
      late, the hidden panels flash on screen on every load. */
   applyExtra();
+  /* The box follows the stored state; `setChirp` is not called
+     here because it would try to start audio without a gesture
+     and the browser would refuse it anyway. */
+  try {
+    const b = $('barChirp');
+    if (b) b.checked = chirpOn();
+  } catch (e) {}
 }
 
 /* ---- the alert ---------------------------------------------------------
@@ -20552,10 +20582,71 @@ function paintJournal(d) {
    THE STACK ROWS ARE DRAWN DIRECTLY BELOW THIS LINE, which is
    the pairing he asked for. Restating them in the sentence would
    be saying them twice, not pairing them. */
+/* THE CHIRP, WHEN THE CANDLE CHANGES.
+
+   Keyed on the BAR'S OWN OPEN TIME, not on a poll: two polls
+   inside one candle must not sound twice, and a poll missed
+   across a boundary must not swallow one.
+
+   NOT ON THE FIRST PAINT. Opening the page is not a new candle,
+   and a chirp every reload teaches you to ignore it.
+
+   BROWSERS BLOCK AUDIO UNTIL YOU CLICK. That is not an error and
+   there is nothing to fix -- but a chirp that is silently dead
+   is worse than none, so the line says so until the context is
+   running. */
+let _chirpTs = null;
+
+function chirpOn() {
+  try { return localStorage.getItem('liqmap_chirp') !== '0'; }
+  catch (e) { return true; }
+}
+
+function setChirp(on) {
+  try { localStorage.setItem('liqmap_chirp', on ? '1' : '0'); }
+  catch (e) {}
+  const box = $('barChirp');
+  if (box) box.checked = on;
+  /* A CLICK IS A GESTURE, so this is the one moment the browser
+     will let the context start. Taking it here means the first
+     real candle is audible rather than the second. */
+  if (on) {
+    try {
+      audioCtx = audioCtx
+        || new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (e) {}
+  }
+}
+
+function chirpFor(c) {
+  const ts = Number((c && c.bar_ts) || 0);
+  if (!ts) return;
+  const first = _chirpTs === null;
+  if (ts === _chirpTs) return;
+  _chirpTs = ts;
+  if (first || !chirpOn()) return;
+  try { ping(); } catch (e) {}
+}
+
+function chirpNote() {
+  const n = $('chirpNote');
+  if (!n) return;
+  let why = '';
+  try {
+    if (chirpOn() && audioCtx && audioCtx.state === 'suspended') {
+      why = ' \u2014 click anywhere to let the page make sound';
+    }
+  } catch (e) {}
+  n.innerHTML = why ? '<b>' + why + '</b>' : '';
+}
+
 function paintChartSay(d) {
   const el = $('chartSay');
   if (!el) return;
   const c = (d && d.chartsay) || {};
+  chirpFor(c);
+  chirpNote();
   if (!c.word) {
     el.innerHTML = '<span class="thin">'
       + (c.why ? 'the reader could not run (' + esc(c.why) + ')'

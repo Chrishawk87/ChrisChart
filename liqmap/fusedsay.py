@@ -87,19 +87,26 @@ def read(rows: list | None = None) -> dict:
     if row is None:
         return {"state": "", "way": "", "word": "",
                 "say": "no candle open", "ticks": 0.0, "range": 0.0,
-                "off": 0.0, "at": "", "building": False}
+                "off": 0.0, "at": "", "building": False, "bar_ts": 0.0}
     o, h, lo, c = (_n(row.get("o")), _n(row.get("h")),
                    _n(row.get("l")), _n(row.get("c")))
     if o <= 0 or c <= 0 or h <= 0 or lo <= 0:
         return {"state": "", "way": "", "word": "",
                 "say": "nothing has printed on it yet", "ticks": 0.0,
-                "range": 0.0, "off": 0.0, "at": "", "building": True}
+                "range": 0.0, "off": 0.0, "at": "", "building": True,
+                "bar_ts": _n(row.get("ts"))}
 
     ticks = (c - o) / TICK
     rng = (h - lo) / TICK
     at = at_edge(position(h, lo, c))
     base = {"ticks": round(ticks, 1), "range": round(rng, 1),
-            "at": at, "building": True}
+            "at": at, "building": True,
+            # WHICH CANDLE THIS IS. The page chirps when it
+            # changes, so it is the bar's own open time and not a
+            # poll counter -- two polls inside one bar must not
+            # look like two bars, and a poll missed across a
+            # boundary must not hide one.
+            "bar_ts": _n(row.get("ts"))}
 
     if rng < MIN_RANGE_TICKS or abs(ticks) < 1.0:
         return {**base, "state": "nowhere", "way": "", "off": 0.0,

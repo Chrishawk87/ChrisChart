@@ -138,6 +138,19 @@ globalThis.__probe = {
     paintChartSay(d);
     return document.getElementById('chartSay').innerHTML;
   },
+  /* THE CHIRP, over a sequence of payloads. Returns how many
+     times the chirp fired, so a test reads the behaviour rather
+     than the source. NO BACKTICKS IN HERE -- the probe lives
+     inside a template literal and one would end it. */
+  chirps(frames, on) {
+    let n = 0;
+    globalThis.ping = () => { n++; };
+    _chirpTs = null;
+    try { localStorage.setItem('liqmap_chirp', on === false ? '0' : '1'); }
+    catch (e) {}
+    for (const f of frames) paintChartSay({chartsay: f});
+    return n;
+  },
   extraBox(on) {
     /* The box must follow the state in BOTH directions. Reading
        it only when hidden passes whatever the code does, because

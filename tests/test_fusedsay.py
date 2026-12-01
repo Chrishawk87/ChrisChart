@@ -363,4 +363,231 @@ class TestItReachesThePanel:
         assert "waiting for the candle" in run_js(page_js, "chartSay", {})
 
 
+from tests.test_cme_panels import client  # noqa: E402,F401
 from tests.test_stack_strip import page_js  # noqa: E402,F401
+
+
+class TestTheRouteRunsWithFusedBarsPresent:
+    """THE BUG THIS CLASS EXISTS FOR.
+
+    The route read `j.settings(coin)`. `j` is a local of two OTHER
+    routes in this file and has never existed in `api_read` -- but
+    the only line that read it sits behind `if _bk:`, and the test
+    fixture builds NO fused bars. So the branch never ran, every
+    test passed, twenty-one mutations were caught, and the live
+    page said `the reader could not run (NameError)`.
+
+    THE FIXTURE'S SILENCE WAS THE WHOLE PROBLEM, so these tests
+    put a real builder on the tape before calling the route. A
+    guard that is never executed is not a guard.
+
+    This is the FIFTH free-variable NameError this file has
+    shipped, and the fourth to be swallowed into a payload where
+    nothing was looking.
+    """
+
+    @staticmethod
+    def _with_bars(rt, tape, pair=(5_000, 2_000)):
+        """A real `FusedBars`, fed real touches and prints."""
+        import random as _r
+        from liqmap.fusedbar import FusedBars
+
+        b = FusedBars(tick_target=pair[0], ofi_target=pair[1])
+        rnd = _r.Random(7)
+        tick = 250_000_000
+        px = 6800 * tick * 4
+        t = 0.0
+        for _ in range(3000):
+            t += 0.25
+            if rnd.random() < 0.45:
+                px += tick if rnd.random() < 0.5 else -tick
+            b.on_book(t, int(px), rnd.randint(40, 400),
+                      int(px + tick), rnd.randint(40, 400))
+            b.on_trade(t, px / 1e9, float(rnd.randint(1, 9)),
+                       "B" if rnd.random() < 0.5 else "A")
+        tape.fusedbars = {pair: b}
+        return b
+
+    def test_the_reader_runs_when_a_fused_bar_exists(self, client,
+                                                     monkeypatch):
+        from tests.test_cme_panels import _cme
+        rt, tape = _cme(monkeypatch)
+        b = self._with_bars(rt, tape)
+        assert b.rows(limit=3, include_live=True), \
+            "the builder made no rows -- this test would prove nothing"
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        cs = d.get("chartsay") or {}
+        assert not cs.get("why"), cs.get("why")
+        assert cs.get("state") in ("up", "down", "up_pullback",
+                                   "down_pullback", "nowhere", "")
+
+    def test_it_reads_the_candle_rather_than_going_quiet(self, client,
+                                                         monkeypatch):
+        """A branch that runs and says nothing is the same bug
+        wearing a different face."""
+        from tests.test_cme_panels import _cme
+        rt, tape = _cme(monkeypatch)
+        self._with_bars(rt, tape)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        cs = d.get("chartsay") or {}
+        assert cs.get("say")
+        if cs.get("building"):
+            assert cs.get("word"), cs
+
+    def test_it_works_on_a_pair_with_no_builder(self, client,
+                                                monkeypatch):
+        """THE SNAP PATH. A pair the settings name but nothing
+        built must fall to the nearest built one, exactly as the
+        chart route does -- not raise."""
+        from tests.test_cme_panels import _cme
+        rt, tape = _cme(monkeypatch)
+        self._with_bars(rt, tape, pair=(1_000, 500))
+        s = rt.journal.settings("ES")
+        s.fused_ticks, s.fused_ofi = 10_000, 4_000
+        rt.journal.save_settings(s)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        assert not (d.get("chartsay") or {}).get("why")
+
+    def test_the_failure_path_carries_the_message_not_just_the_type(self):
+        """"NameError" NAMES THE SHAPE OF THE BUG AND NOT THE BUG.
+        `NameError: name 'j' is not defined` is the whole
+        diagnosis, and it was one word away."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("what the candle is doing")
+        seg = src[i:src.index("and how the read GOT here", i)]
+        assert '"why": f"{type(exc).__name__}: {exc}"' in seg
+
+    def test_the_route_does_not_borrow_a_name_it_does_not_own(self):
+        """THE FIFTH TIME THIS SHAPE HAS SHIPPED HERE. `rt` is the
+        closure's; `j` is not."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("what the candle is doing")
+        seg = src[i:src.index("and how the read GOT here", i)]
+        assert "rt.journal.settings(coin)" in seg
+        assert "j.settings(" not in seg
+
+
+class TestItChirpsOnANewCandle:
+    """Chris: "it doesnt chirp or alert when a new candle is
+    formed at all".
+
+    KEYED ON THE CANDLE'S OWN OPEN TIME, not on a poll. Two polls
+    inside one candle must not sound twice, and a poll missed
+    across a boundary must not swallow one -- a counter would get
+    both wrong.
+    """
+
+    @staticmethod
+    def frame(ts, word="GOING UP", way="up"):
+        return {"word": word, "way": way, "state": way, "off": 0.0,
+                "say": "going up", "building": True, "bar_ts": ts}
+
+    def test_the_bar_identity_rides_on_the_payload(self):
+        r = fs.read([bar(7000, 7010, 6999, 7010, ts=1700000000.5)])
+        assert r["bar_ts"] == 1700000000.5
+
+    def test_every_shape_carries_it(self):
+        """ONE SHAPE EITHER WAY. A missing key and a real zero
+        look the same to the page's guard, and the chirp would
+        simply never fire."""
+        for rows in ([], [bar(7000, 7004, 6996, 7002, closed=True)],
+                     [bar(0, 0, 0, 0, ts=12.0)],
+                     [bar(7000, 7010, 6999, 7010, ts=9.0)]):
+            assert "bar_ts" in fs.read(rows)
+
+    def test_a_new_candle_chirps_once(self, page_js):
+        from tests.test_stack_strip import run_js
+        n = run_js(page_js, "chirps",
+                   [self.frame(100.0), self.frame(200.0)], True)
+        assert n == 1
+
+    def test_the_first_paint_does_not_chirp(self, page_js):
+        """OPENING THE PAGE IS NOT A NEW CANDLE, and a chirp on
+        every reload teaches you to ignore it."""
+        from tests.test_stack_strip import run_js
+        assert run_js(page_js, "chirps", [self.frame(100.0)], True) == 0
+
+    def test_polls_inside_one_candle_do_not_chirp(self, page_js):
+        """THE BUG A POLL COUNTER WOULD HAVE. The reading is
+        repainted several times a second."""
+        from tests.test_stack_strip import run_js
+        frames = [self.frame(100.0) for _ in range(12)]
+        assert run_js(page_js, "chirps", frames, True) == 0
+
+    def test_each_new_candle_chirps_exactly_once(self, page_js):
+        from tests.test_stack_strip import run_js
+        frames = []
+        for ts in (100.0, 200.0, 300.0, 400.0):
+            frames += [self.frame(ts)] * 5
+        assert run_js(page_js, "chirps", frames, True) == 3
+
+    def test_switching_it_off_silences_it(self, page_js):
+        from tests.test_stack_strip import run_js
+        n = run_js(page_js, "chirps",
+                   [self.frame(100.0), self.frame(200.0),
+                    self.frame(300.0)], False)
+        assert n == 0
+
+    def test_a_gap_with_no_bar_does_not_chirp(self, page_js):
+        """BETWEEN BARS THERE IS NO CANDLE, and a zero must not
+        read as a new one -- nor must the next real bar be
+        swallowed by it."""
+        from tests.test_stack_strip import run_js
+        frames = [self.frame(100.0),
+                  {"word": "", "say": "no candle open",
+                   "building": False, "bar_ts": 0.0},
+                  self.frame(200.0)]
+        assert run_js(page_js, "chirps", frames, True) == 1
+
+    def test_it_is_on_by_default(self):
+        """HE ASKED FOR IT, so it does not need switching on --
+        but it has a switch, because an alert nobody can silence
+        gets the whole tab muted and then nothing works."""
+        src = (SRC / "web.py").read_text()
+        i = src.index('id="barChirp"')
+        tag = src[i:src.index(">", src.index("onchange", i))]
+        # `this.checked` IS THE HANDLER'S ARGUMENT, not the
+        # attribute. The attribute is what starts it on, and an
+        # unscoped substring test passes on the handler alone --
+        # the same trap the other switch on this page had.
+        assert " checked" in tag.replace("this.checked", ""), tag
+        j = src.index("function chirpOn()")
+        assert "!== '0'" in src[j:j + 200], \
+            "off is the default rather than on"
+
+    def test_it_reuses_the_page_s_own_chirp(self):
+        """A SECOND TONE GENERATOR is a second thing to keep in
+        step with the first."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("function chirpFor(c)")
+        seg = src[i:i + 400]
+        assert "ping()" in seg
+        assert "createOscillator" not in seg
+
+    def test_a_blocked_audio_context_says_so(self):
+        """BROWSERS BLOCK SOUND UNTIL YOU CLICK. That is not an
+        error and there is nothing to fix -- but a chirp that is
+        silently dead is worse than none."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("function chirpNote()")
+        seg = src[i:i + 500]
+        assert "suspended" in seg
+        assert "click anywhere" in seg
+
+    def test_turning_it_on_takes_the_gesture_to_start_audio(self):
+        """A CLICK IS THE ONE MOMENT the browser will let the
+        context start. Taking it there means the first real
+        candle is audible rather than the second."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("function setChirp(on)")
+        seg = src[i:src.index("function chirpFor", i)]
+        assert "resume()" in seg
