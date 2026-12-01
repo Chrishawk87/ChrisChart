@@ -653,14 +653,41 @@ class TestItIsOnTheFastPath:
         assert "GOING DOWN" in run_js(page_js, "chartSay",
                                       {"journal": {"chartsay": block}})
 
-    def test_it_is_not_computed_twice(self):
-        """ONE CALL SITE. A second would run the whole reading
-        again on every poll for a block nobody reads."""
-        src = (SRC / "web.py").read_text()
-        # The definition is one of the two matches, so the call
-        # sites are counted on their own.
-        assert src.count('"chartsay": _chart_say(') == 1
-        assert src.count("_chart_say(rt_") == 2
+    def test_it_is_not_computed_twice(self, client, monkeypatch):
+        """ONE READING PER POLL, ON BOTH CARRIERS.
+
+        The key rides at the top level AND inside the journal
+        block. Computing it once per carrier would double the
+        work and -- far worse -- let the two disagree about one
+        candle, which is the exact failure this panel has already
+        shipped three times.
+
+        THIS USED TO COUNT THE SOURCE for `_chart_say(rt_`. A
+        second call site spelled `_chart_say(rt, coin)` did not
+        match it, so the scan passed while the reading ran twice.
+        It now counts the calls.
+        """
+        from tests.test_cme_panels import _cme
+        from liqmap import fusedsay as _fs
+
+        rt, tape = _cme(monkeypatch)
+        TestTheRouteRunsWithFusedBarsPresent._with_bars(rt, tape)
+        TestTheLowerTimeframeCell._tick_bars(tape)
+
+        calls = []
+        real = _fs.read
+
+        def counted(rows=None):
+            calls.append(1)
+            return real(rows)
+
+        monkeypatch.setattr(_fs, "read", counted)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        assert d.get("chartsay"), "the top-level carrier is gone"
+        assert len(calls) == 1, f"the reading ran {len(calls)} times"
 
 
 class TestTheLowerTimeframeCell:
@@ -669,20 +696,292 @@ class TestTheLowerTimeframeCell:
     the fused bar where it shows like the 1000T candle then it
     says up or down using that like a lower timeframe reading"."""
 
-    def test_the_route_reads_the_tick_bars_own_colour(self):
-        """`paint` IS WHAT THE CHART DRAWS -- the same number the
-        inner fused row mirrors, so the two cannot disagree."""
-        src = (SRC / "web.py").read_text()
-        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
-        seg = src[i:src.index("\n    def ", i + 10)]
-        assert "_tick_now(rt_, per_bar=tb)" in seg
-        assert 't.get("paint")' in seg
+    @staticmethod
+    def _tick_bars(tape, sizes=(233, 250, 500, 512, 1000, 1500, 2000,
+                                2500, 3000, 3500, 4000, 5000, 6000,
+                                7000, 8000, 9000, 10000)):
+        """Real `TickBars`, every size, fed one drive upward.
 
-    def test_it_follows_the_size_he_has_set(self):
-        src = (SRC / "web.py").read_text()
-        i = src.index("    def _chart_say(rt_, coin_: str) -> dict:")
-        seg = src[i:src.index("\n    def ", i + 10)]
-        assert 'getattr(s_, "fused_tick_bar", 1000)' in seg
+        A FIXTURE THAT BUILDS NOTHING PROVES NOTHING. Four free
+        -variable bugs in this file reached the live page because
+        the branch that would have raised was never executed -- so
+        these tests put real builders on the tape and read what
+        comes back out of the route.
+        """
+        from liqmap.tickbar import TickBars
+
+        fam = {}
+        for n in sizes:
+            b = TickBars(per_bar=int(n))
+            px = 6800.0
+            for i in range(max(12, int(n) // 2)):
+                px += 0.25
+                b.on_trade(float(i), px, 2.0, "B")
+            fam[int(n)] = b
+        tape.tickbars = fam
+        return fam
+
+    def _lower(self, client, monkeypatch, say=None, fused=None):
+        from tests.test_cme_panels import _cme
+        rt, tape = _cme(monkeypatch)
+        TestTheRouteRunsWithFusedBarsPresent._with_bars(rt, tape)
+        fam = self._tick_bars(tape)
+        s = rt.journal.settings("ES")
+        if say is not None:
+            s.say_tick_bar = int(say)
+        if fused is not None:
+            s.fused_tick_bar = int(fused)
+        rt.journal.save_settings(s)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        cs = ((d.get("journal") or {}).get("chartsay")) or {}
+        return (cs.get("lower") or {}), fam
+
+    def test_the_route_reads_the_tick_bars_own_colour(self, client,
+                                                      monkeypatch):
+        """`paint` IS WHAT THE CHART DRAWS -- the same number the
+        inner fused row mirrors, so the two cannot disagree.
+
+        THIS USED TO BE A SOURCE SCAN for the string
+        `_tick_now(rt_, per_bar=tb)`. It passed while the cell was
+        reading the wrong setting, and it failed when the call was
+        moved into a helper without the reading changing at all.
+        It now runs the route and compares the cell against the
+        builder's own `paint`.
+        """
+        low, fam = self._lower(client, monkeypatch, say=1000)
+        assert low.get("dir") == fam[1000].paint, (low, fam[1000].paint)
+        assert low["dir"] in ("up", "down"), low
+
+    def test_it_follows_the_size_he_has_set(self, client, monkeypatch):
+        """HIS DROPDOWN PICKS THE BAR. Every size is checked
+        rather than one, because "it follows the setting" and "it
+        happens to agree at the default" look identical at 1,000."""
+        for n in (250, 1000, 5000, 10000):
+            low, _ = self._lower(client, monkeypatch, say=n)
+            assert low.get("per_bar") == n, (n, low)
+
+    def test_the_rules_tick_bar_does_not_move_the_reading(self, client,
+                                                          monkeypatch):
+        """A DISPLAY CONTROL MUST NOT RETUNE THE STRATEGY.
+
+        The cell read `fused_tick_bar`, which is the rule's. Its
+        selector is inside one of the seven panels Chris hid, so
+        the number beside the reading could not be changed from
+        the page -- and had the dropdown been wired to it, every
+        size he looked at would have moved the bar the rule
+        trades.
+        """
+        low, _ = self._lower(client, monkeypatch, say=2000, fused=9000)
+        assert low.get("per_bar") == 2000, low
+
+    def test_a_broken_lower_cell_cannot_take_the_reading_down(
+            self, client, monkeypatch):
+        """THE BUG THIS TEST EXISTS FOR.
+
+        The lower lookup sat inside `_chart_say`'s single
+        try/except, so one failure on the right-hand cell returned
+        a block with no `word` and killed a candle reading that
+        had been working. The decoration must not be able to
+        silence the sentence.
+        """
+        from tests.test_cme_panels import _cme
+        from liqmap import web as _web
+
+        from liqmap.tickbar import TickBars
+
+        rt, tape = _cme(monkeypatch)
+        TestTheRouteRunsWithFusedBarsPresent._with_bars(rt, tape)
+        fam = self._tick_bars(tape)
+
+        # ONE SIZE, AND IT IS THE ONE THE CELL READS.
+        #
+        # Breaking `paint` on the class took the RULE down too --
+        # it reads the same builders -- and a tape that is broken
+        # for everything proves nothing about this guard. So the
+        # 250 bar, which only the cell looks at, is the one that
+        # fails; the rule stays on 5,000 and must come through
+        # untouched.
+        class _NoPaint(TickBars):
+            @property
+            def paint(self):
+                raise RuntimeError("the tick bar cannot say its colour")
+
+        bad = _NoPaint(per_bar=250)
+        for i in range(140):
+            bad.on_trade(float(i), 6800.0 + i * 0.25, 2.0, "B")
+        fam[250] = bad
+        s = rt.journal.settings("ES")
+        s.say_tick_bar, s.fused_tick_bar = 250, 5000
+        rt.journal.save_settings(s)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        cs = ((d.get("journal") or {}).get("chartsay")) or {}
+        # THE FAILURE ACTUALLY HAPPENED. Without this the test
+        # passes just as well when nothing broke at all, which is
+        # the shape of half the tests this panel has shipped.
+        assert (cs.get("lower") or {}).get("why"), cs
+        # AND THE READING CAME THROUGH ANYWAY.
+        assert not cs.get("why"), cs
+        assert cs.get("say"), cs
+        if cs.get("building"):
+            assert cs.get("word"), cs
+        assert _web is not None
+
+    def test_the_reading_is_on_both_carriers(self, client, monkeypatch):
+        """THE BUG THAT STOPPED IT READING.
+
+        The key moved into the journal block and out of the only
+        place the page had ever looked. A browser still holding
+        the previous page found nothing and sat on "waiting for
+        the candle" while the reading went past underneath it.
+
+        SAME OBJECT, not a second computation -- two readings of
+        one candle is how this panel has disagreed with itself
+        three times already.
+        """
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        TestTheRouteRunsWithFusedBarsPresent._with_bars(rt, tape)
+        self._tick_bars(tape)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        top = d.get("chartsay")
+        inner = (d.get("journal") or {}).get("chartsay")
+        assert top, "the top-level carrier is gone again"
+        assert inner, "the journal carrier is gone"
+        assert top == inner, (top, inner)
+
+    def test_the_select_is_on_the_served_page_and_saves(self, client):
+        """THE MARKUP IS THE DELIVERABLE HERE.
+
+        The JS harness answers for every id it is asked for, so a
+        renamed element or a dropped onchange passes every probe
+        and ships a control that cannot be clicked. This reads the
+        page the browser is actually sent.
+        """
+        page = client.get("/", headers={"Authorization": "Bearer t0ken"}).text
+        i = page.find('<select id="jnlSayTick"')
+        assert i > 0, "the dropdown is not on the page"
+        seg = page[i:page.index("</select>", i)]
+        assert 'onchange="jnlSet()"' in seg, seg[:200]
+        # EVERY SIZE OFFERED HAS A BUILDER. `_tick_now` falls back
+        # to the nearest size it has and says nothing about having
+        # done so, so an option with none reads as a different bar
+        # wearing the right label.
+        import re
+
+        from liqmap.tickbar import PER_BAR_CHOICES
+
+        offered = {int(v) for v in re.findall(r'value="(\d+)"', seg)}
+        assert offered, seg[:200]
+        assert offered <= set(PER_BAR_CHOICES), offered - set(PER_BAR_CHOICES)
+
+    def test_the_route_saves_the_size_he_picked(self, client, monkeypatch):
+        """THROUGH THE ROUTE, not straight into the store. Every
+        other test here sets the field directly, which passes
+        just as well when the query parameter is ignored."""
+        from tests.test_cme_panels import _cme
+
+        rt, _tape = _cme(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        before = int(rt.journal.settings("ES").fused_tick_bar)
+        r = client.post("/api/journal/settings?coin=ES&say_tick_bar=5000",
+                        headers=H)
+        assert r.status_code == 200, r.text
+        got = rt.journal.settings("ES")
+        assert int(got.say_tick_bar) == 5000
+        # AND THE RULE'S BAR DID NOT MOVE WITH IT.
+        assert int(got.fused_tick_bar) == before
+
+    def test_another_setting_being_saved_leaves_his_size_alone(
+            self, client, monkeypatch):
+        """THE PAGE SAVES EVERY FIELD ON EVERY CHANGE.
+
+        So the fallback for "this parameter was not sent" has to
+        be the CURRENT value of this setting. Falling back to
+        `fused_tick_bar` instead means the first time he touches
+        any other control, the size beside his reading quietly
+        becomes the rule's -- and the dropdown he just set moves
+        on its own.
+        """
+        from tests.test_cme_panels import _cme
+
+        rt, _tape = _cme(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES"
+                    "&say_tick_bar=2500&fused_tick_bar=5000", headers=H)
+        assert int(rt.journal.settings("ES").say_tick_bar) == 2500
+        # ANYTHING ELSE, WITH NO MENTION OF THE READING'S SIZE.
+        r = client.post("/api/journal/settings?coin=ES&tp_ticks=8",
+                        headers=H)
+        assert r.status_code == 200, r.text
+        assert int(rt.journal.settings("ES").say_tick_bar) == 2500
+
+    def test_an_unbuilt_size_snaps_before_it_is_stored(self, client,
+                                                       monkeypatch):
+        """A SIZE WITH NO BUILDER IS NOT A SLOWER READING, IT IS
+        A DIFFERENT BAR WEARING THE RIGHT LABEL. `_tick_now` falls
+        back to the nearest silently, so 7,777 would read the
+        8,000 bar and the cell would say 7,777T."""
+        from tests.test_cme_panels import _cme
+        from liqmap.tickbar import PER_BAR_CHOICES
+
+        rt, _tape = _cme(monkeypatch)
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=7777",
+                    headers={"Authorization": "Bearer t0ken"})
+        got = int(rt.journal.settings("ES").say_tick_bar)
+        assert got in PER_BAR_CHOICES, got
+
+    def test_the_saved_size_reaches_the_page(self, client, monkeypatch):
+        """OR THE DROPDOWN READS 1,000T AFTER EVERY RELOAD while
+        the line beside it reads what was actually saved, which
+        is a selector that looks broken rather than one that is."""
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        TestTheRouteRunsWithFusedBarsPresent._with_bars(rt, tape)
+        self._tick_bars(tape)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=2500",
+                    headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"}, headers=H).json()
+        st = ((d.get("journal") or {}).get("settings")) or {}
+        assert int(st.get("say_tick_bar") or 0) == 2500, st
+
+    def test_the_dropdown_comes_back_on_a_reload(self, page_js):
+        """SAVED AND NEVER PAINTED BACK is a control that resets
+        itself every refresh while the reading beside it keeps
+        the real size -- the two disagree on screen and the
+        dropdown is the one that looks wrong."""
+        from tests.test_stack_strip import run_js
+
+        assert run_js(page_js, "jnlBack",
+                      {"say_tick_bar": 2500}, "jnlSayTick") == "2500"
+
+    def test_the_dropdown_is_sent_when_he_changes_it(self, page_js):
+        """A CONTROL THE SAVE DOES NOT CARRY IS A DEAD CONTROL.
+
+        It is on the page, it has an onchange, and it looks like
+        it works -- and the size beside the reading never moves.
+        That is indistinguishable from the reading being broken,
+        which is what it was reported as.
+        """
+        from tests.test_stack_strip import run_js
+
+        q = run_js(page_js, "jnlQuery", "jnlSayTick", 5000)
+        assert "say_tick_bar=5000" in q, q
+        # AND IT DOES NOT TOUCH THE RULE'S BAR on the way past.
+        assert "fused_tick_bar=5000" not in q, q
 
     def test_the_cell_renders_beside_the_word(self, page_js):
         from tests.test_stack_strip import run_js

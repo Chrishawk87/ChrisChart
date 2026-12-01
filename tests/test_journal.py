@@ -1992,5 +1992,11 @@ class TestTheStopIsMeasuredAgainstTheWinners:
 
         assert "stops" in Stats([]).to_dict()
         src = (ROOT / "liqmap" / "web.py").read_text()
+        # THE WHOLE PAINTER, NOT THE FIRST 12,000 CHARACTERS OF
+        # IT. A fixed window is a test that fails the next time
+        # anything is added near the top of the function -- which
+        # it did, for a dropdown twenty lines in, while `st.stops`
+        # had not moved at all.
         i = src.index("function paintJournal(")
-        assert "st.stops" in src[i:i + 12000]
+        j = src.index("\nfunction ", i + 10)
+        assert "st.stops" in src[i:j]

@@ -161,6 +161,30 @@ globalThis.__probe = {
     for (const f of frames) paintChartSay({chartsay: f});
     return n;
   },
+  /* THE SETTINGS QUERY THE PAGE ACTUALLY BUILDS. A control that
+     is on the page but missing from this string is a dropdown
+     that does nothing, which is indistinguishable from a broken
+     reading and was shipped exactly once. api() is reassigned
+     rather than fetch stubbed, because the query is what is
+     being pinned and api() is where it is finished.
+     NO BACKTICKS IN HERE -- this probe lives inside a template
+     literal and one would end it. */
+  /* WHAT A RELOAD PUTS BACK INTO A CONTROL. A setting that is
+     saved but never painted back leaves the dropdown reading its
+     default while the line beside it reads the saved size. */
+  jnlBack(settings, id) {
+    document.getElementById(id).value = '';
+    paintJournal({journal: {settings: settings}});
+    return String(document.getElementById(id).value);
+  },
+  jnlQuery(id, value) {
+    document.getElementById(id).value = String(value);
+    let got = '';
+    const real = api;
+    api = (p) => { got = String(p); return Promise.resolve({}); };
+    try { jnlSet(); } finally { api = real; }
+    return got;
+  },
   extraBox(on) {
     /* The box must follow the state in BOTH directions. Reading
        it only when hidden passes whatever the code does, because

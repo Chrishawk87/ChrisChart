@@ -5838,6 +5838,7 @@ def create_app() -> FastAPI:
                              fused_src: int | None = None,
                              fused_ofi_bar: int | None = None,
                              fused_tick_bar: int | None = None,
+                             say_tick_bar: int | None = None,
                              foot_s: int | None = None,
                              fused_auto_s: int | None = None,
                              fused_bounce_on: bool | None = None,
@@ -5907,6 +5908,13 @@ def create_app() -> FastAPI:
                 fused_tick_bar=(
                     int(getattr(cur, "fused_tick_bar", 1000) or 1000)
                     if fused_tick_bar is None else int(fused_tick_bar)),
+                # THE READING'S OWN SIZE, which only the line
+                # beside the candle reading uses. Separate from
+                # `fused_tick_bar` on purpose: that one feeds
+                # the rule.
+                say_tick_bar=(
+                    int(getattr(cur, "say_tick_bar", 1000) or 1000)
+                    if say_tick_bar is None else int(say_tick_bar)),
                 # ZERO IS A SETTING -- the raw tick bar body --
                 # so `or` is wrong on this line in a way that
                 # would make the dial appear dead at its
@@ -7016,6 +7024,20 @@ def create_app() -> FastAPI:
                                   "way": "", "off": 0.0, "bar_ts": 0.0,
                                   "building": False, "lower": {},
                                   "why": f"{type(exc).__name__}: {exc}"}}
+
+        # AND AT THE TOP LEVEL AS WELL, THE SAME OBJECT.
+        #
+        # THIS IS THE BUG THAT STOPPED THE READING. Moving the key
+        # into the journal block was meant to put it on the socket,
+        # which it did -- but it also took it OUT of the only place
+        # the page had ever looked for it. A browser still holding
+        # the previous page found nothing under `chartsay`, and the
+        # line sat on "waiting for the candle" with a perfectly good
+        # reading going past underneath it. Same object, two
+        # carriers, one computation: the socket keeps the speed and
+        # no page can be looking in the wrong place.
+        if isinstance(out.get("journal"), dict):
+            out["chartsay"] = out["journal"].get("chartsay") or {}
 
         if book is not None and not book.empty:
             out["book"] = {
@@ -8187,6 +8209,41 @@ def create_app() -> FastAPI:
         except Exception as exc:                        # noqa: BLE001
             return {**blank, "why": f"{type(exc).__name__}"}
 
+    def _say_lower(rt_, s_) -> dict:
+        """The tick candle shown beside the reading, and its colour.
+
+        Chris: "right on side of where it says going down or pull
+        back or whatever we are going to add a section like we
+        have on the fused bar where it shows like the 1000T candle
+        then it says up or down using that like a lower timeframe
+        reading".
+
+        ITS OWN TRY/EXCEPT, AND THAT IS THE POINT. This lookup
+        used to sit inside `_chart_say`'s single guard, so one
+        failure in the cell on the right returned a block with no
+        `word` in it and took the candle reading -- which had
+        been working for days -- down with it. A decoration must
+        not be able to silence the sentence it decorates.
+
+        `say_tick_bar`, NOT `fused_tick_bar`. The size here is
+        the one HIS dropdown sets; the rule's tick bar is a
+        different setting and changing what he is looking at must
+        not retune it.
+        """
+        tb = int(getattr(s_, "say_tick_bar", 1000) or 1000)
+        try:
+            # `_tick_now` snaps an unknown size to the nearest it
+            # has, and `paint` is the tick candle's own colour --
+            # the same number the inner fused row mirrors, so the
+            # two cannot disagree about one bar.
+            t = _tick_now(rt_, per_bar=tb) or {}
+            return {"per_bar": int(t.get("per_bar") or tb),
+                    "dir": str(t.get("paint") or ""),
+                    "prints": int(t.get("prints") or 0)}
+        except Exception as exc:                        # noqa: BLE001
+            return {"per_bar": tb, "dir": "", "prints": 0,
+                    "why": f"{type(exc).__name__}: {exc}"}
+
     def _chart_say(rt_, coin_: str) -> dict:
         """What the candle on the hybrid chart is doing.
 
@@ -8249,16 +8306,7 @@ def create_app() -> FastAPI:
                     # bar is fetched.
                     rows = bld.rows(limit=2, include_live=True)
             out_ = _fsay.read(rows)
-            # THE LOWER TIMEFRAME, BESIDE IT. `_tick_now` snaps an
-            # unknown size to the nearest it has, and `paint` is
-            # the tick candle's own colour -- the same number the
-            # inner fused row mirrors, so the two cannot disagree.
-            tb = int(getattr(s_, "fused_tick_bar", 1000) or 1000)
-            t = _tick_now(rt_, per_bar=tb) or {}
-            lower = {"per_bar": int(t.get("per_bar") or tb),
-                     "dir": str(t.get("paint") or ""),
-                     "prints": int(t.get("prints") or 0)}
-            return {**out_, "lower": lower}
+            return {**out_, "lower": _say_lower(rt_, s_)}
         except Exception as exc:                        # noqa: BLE001
             return {"say": "", "word": "", "state": "", "way": "",
                     "off": 0.0, "bar_ts": 0.0, "building": False,
@@ -12668,6 +12716,45 @@ has to be running before the gate stops refusing.">spike
            sentence in detail. -->
       <div id="chartSay" class="say"
         style="margin-bottom:4px;line-height:1.55">—</div>
+      <!-- THE SIZE OF THE TICK CANDLE READ BESIDE IT. Chris:
+           "all you had to do was add the tick candle reader on
+           the side as a drop down that i could use with the dam
+           tick bar reading".
+
+           IT IS HERE, NOT IN THE FUSION PANEL. The size was read
+           off `fused_tick_bar`, whose own selector is inside one
+           of the seven panels he hid -- so the number beside the
+           reading could not be changed from this page at all.
+           This writes `say_tick_bar`, which nothing but the
+           reading uses: the rule's tick bar is untouched by it.
+
+           EVERY SIZE LISTED HAS A BUILDER behind it. `_tick_now`
+           falls back to the nearest size it has and says nothing
+           about having done so, so an option with no builder
+           reads as a different bar wearing the right label. -->
+      <label class="thin"
+        style="display:block;margin-bottom:6px">tick candle read
+        beside it
+        <select id="jnlSayTick" onchange="jnlSet()"
+          style="margin:0 4px">
+          <option value="233">233T</option>
+          <option value="250">250T</option>
+          <option value="500">500T</option>
+          <option value="512">512T</option>
+          <option value="1000" selected>1,000T</option>
+          <option value="1500">1,500T</option>
+          <option value="2000">2,000T</option>
+          <option value="2500">2,500T</option>
+          <option value="3000">3,000T</option>
+          <option value="3500">3,500T</option>
+          <option value="4000">4,000T</option>
+          <option value="5000">5,000T</option>
+          <option value="6000">6,000T</option>
+          <option value="7000">7,000T</option>
+          <option value="8000">8,000T</option>
+          <option value="9000">9,000T</option>
+          <option value="10000">10,000T</option>
+        </select></label>
       <!-- THE CHIRP, ON A NEW CANDLE. Chris: "it doesnt chirp or
            alert when a new candle is formed at all". ON by
            default, because he asked for it; a switch, because an
@@ -18166,6 +18253,11 @@ async function jnlSet() {
     fused_ofi_bar: $('jnlFusedOfiBar') ? $('jnlFusedOfiBar').value : 500,
     fused_tick_bar: $('jnlFusedTickBar')
       ? $('jnlFusedTickBar').value : 1000,
+    /* THE READING'S OWN SIZE. Its selector sits beside the
+       candle reading rather than in the hidden fusion panel,
+       and it writes a DIFFERENT setting -- picking a size to
+       look at must not move the tick bar the rule trades. */
+    say_tick_bar: $('jnlSayTick') ? $('jnlSayTick').value : 1000,
     fused_bounce_band: $('jnlBounceBand')
       ? $('jnlBounceBand').value : 12,
     foot_s: $('jnlFootS') ? $('jnlFootS').value : 0,
@@ -20376,6 +20468,16 @@ function paintJournal(d) {
     /* ZERO IS A SETTING, so this must not test truthiness. */
     if (S.fused_bounce_band !== undefined && S.fused_bounce_band !== null)
       set('jnlBounceBand', String(Math.round(S.fused_bounce_band)));
+    /* THE DROPDOWN FOLLOWS THE SAVED SIZE. Without this the
+       control reads 1,000T after every reload while the line
+       beside it reads whatever was actually saved -- which is
+       a selector that looks broken rather than one that is. */
+    if (S.say_tick_bar) set('jnlSayTick', String(S.say_tick_bar));
+    /* THE DROPDOWN FOLLOWS THE SAVED SIZE. Without this the
+       control reads 1,000T after every reload while the line
+       beside it reads whatever was actually saved -- which is
+       a selector that looks broken rather than one that is. */
+
   if (S.fused_tick_bar != null)
     set('jnlFusedTickBar', String(Math.round(S.fused_tick_bar)));
   if (S.foot_s != null)
