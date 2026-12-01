@@ -6929,26 +6929,25 @@ def create_app() -> FastAPI:
                              "state")}
                         for t in missing]
 
-                # ---- the chart, read out loud ----------------------
+                # ---- what the candle is doing ----------------------
                 #
-                # Chris: "i want something that can read that chart
-                # like a book completely exactly what it is doing in
-                # real time ... i want this to read the chart itself
-                # ... say exactly whats happening its going down its
-                # going up its pulling back and so on", and on shape,
-                # the paragraph paired "with the stack under your
-                # timeframe 1,5, and 15M".
+                # Chris: "all i care about is what the candle is
+                # doing thats all is it going up down is it down
+                # but pulling back or up and pulling back, this is
+                # a intrabar reading just like it would read a
+                # normal candle".
                 #
-                # FROM THE CHART'S OWN ROWS. `FusedBars.rows()` is
-                # the list `/api/chart` hands the renderer, so the
-                # bars described and the candles drawn are one thing.
-                # Three readings on this panel were parallel
-                # computations of something the chart was already
-                # drawing, and each eventually disagreed with it.
+                # FOUR WORDS, FROM THE CHART'S OWN ROW.
+                # `FusedBars.rows()` is the list `/api/chart` hands
+                # the renderer, so the candle described and the
+                # candle drawn are one object. Three readings on
+                # this panel were parallel computations of
+                # something the chart was already drawing, and each
+                # eventually disagreed with it.
                 #
-                # BEST EFFORT. A reader that can take the panel down
-                # is worse than no reader -- the rule is what
-                # matters, and it does not need this to run.
+                # BEST EFFORT. A reader that can take the panel
+                # down is worse than no reader -- the rule is what
+                # matters and it does not need this to run.
                 try:
                     from . import fusedsay as _fsay
                     from .fusedbar import DEFAULT_PAIR, PAIRS
@@ -6973,12 +6972,14 @@ def create_app() -> FastAPI:
                                 _bk, key=lambda k: (abs(int(k[0]) - _pk[0])
                                                     + abs(int(k[1]) - _pk[1])))]
                         if _bb is not None:
-                            _rows = _bb.rows(limit=60, include_live=True)
-                    out["chartsay"] = _fsay.read(
-                        _rows, (out["cascade"] or {}).get("rungs") or [])
+                            # ONLY THE LIVE BAR IS READ, so only the
+                            # live bar is fetched.
+                            _rows = _bb.rows(limit=2, include_live=True)
+                    out["chartsay"] = _fsay.read(_rows)
                 except Exception as exc:               # noqa: BLE001
                     out["chartsay"] = {
-                        "say": "", "building": False,
+                        "say": "", "word": "", "state": "",
+                        "building": False,
                         "why": f"{type(exc).__name__}"}
 
                 # ---- and how the read GOT here ---------------------
@@ -20536,40 +20537,47 @@ function paintJournal(d) {
   }
 }
 
-/* THE CHART, READ OUT LOUD.
+/* WHAT THE CANDLE IS DOING.
 
-   Chris: "i just want something that can physically read it like
-   a book and say exactly whats happening its going down its going
-   up its pulling back and so on".
+   Chris: "all i care about is what the candle is doing thats all
+   is it going up down is it down but pulling back or up and
+   pulling back, this is a intrabar reading just like it would
+   read a normal candle".
 
-   THE SENTENCES COME FROM THE SERVER, already written. The panel
-   does not decide what the chart is doing -- that is the whole
-   point of `fusedsay`, and a browser that phrased it itself would
-   be a second opinion about the same rows. All that happens here
-   is the state word getting its colour. */
+   FOUR WORDS, DECIDED ON THE SERVER. The browser does not work
+   out what the candle is doing -- that is the whole point of
+   `fusedsay`, and a page that decided it here would be a second
+   opinion about the same row. All that happens is the colour.
+
+   THE STACK ROWS ARE DRAWN DIRECTLY BELOW THIS LINE, which is
+   the pairing he asked for. Restating them in the sentence would
+   be saying them twice, not pairing them. */
 function paintChartSay(d) {
   const el = $('chartSay');
   if (!el) return;
   const c = (d && d.chartsay) || {};
-  if (!c.say) {
+  if (!c.word) {
     el.innerHTML = '<span class="thin">'
       + (c.why ? 'the reader could not run (' + esc(c.why) + ')'
-               : 'waiting for the chart')
+               : esc(c.say || 'waiting for the candle'))
       + '</span>';
     return;
   }
-  /* THE STATE IN ITS OWN COLOUR, the sentence in plain ink. A
-     paragraph where every clause is coloured is a paragraph
-     nobody reads. */
-  const cls = c.state === 'up' ? 'long'
-            : c.state === 'down' ? 'short'
-            : c.state === 'pullback' ? 'warn' : '';
-  const word = c.state === 'pullback' ? 'PULLING BACK'
-             : c.state === 'nowhere' ? 'GOING NOWHERE'
-             : c.state ? 'GOING ' + esc(c.state).toUpperCase() : '';
+  /* THE COLOUR FOLLOWS THE WAY, NOT THE STATE. A pullback off a
+     high is still an up candle, and painting it neutral would
+     lose the one thing the word is about. Pulling back is dimmed
+     rather than recoloured, so the two read apart at a glance
+     without reading as opposite directions. */
+  const cls = c.way === 'up' ? 'long' : c.way === 'down' ? 'short' : '';
+  const back = String(c.state || '').indexOf('pullback') >= 0;
   el.innerHTML =
-      (word ? '<b class="' + cls + '">' + word + '</b> &middot; ' : '')
-    + '<span>' + esc(c.say) + '</span>';
+      '<b class="' + cls + '"' + (back ? ' style="opacity:.75"' : '')
+    + '>' + esc(c.word) + '</b>'
+    + (back && Number(c.off || 0)
+        ? ' <span class="thin">' + Number(c.off).toFixed(0)
+          + ' ticks off its ' + (c.way === 'up' ? 'high' : 'low')
+          + '</span>'
+        : '');
 }
 
 function paintCascade(d) {
