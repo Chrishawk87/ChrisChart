@@ -761,3 +761,90 @@ class TestTheLowerTimeframeCell:
         cs = ((d.get("journal") or {}).get("chartsay")) or {}
         assert not cs.get("why"), cs.get("why")
         assert "lower" in cs
+
+
+class TestAMissingBlockIsNoNews:
+    """Chris: "its saying waiting on candle and the candle is
+    already printing".
+
+    TWO PAINTERS CALL THE SAME FUNCTION -- `paintJournal` on every
+    print and `paintCascade` on the one-second poll -- and either
+    can be handed a payload with no block in it. The journal's own
+    error path returned `{error}` and nothing else; an older
+    server put the key somewhere this does not look. Whichever
+    arrived second wiped a perfectly good reading and replaced it
+    with "waiting".
+
+    An absent block now leaves the line exactly as it is. Only a
+    block that is actually present may change what it says.
+    """
+
+    GOOD = {"word": "GOING UP", "way": "up", "state": "up",
+            "off": 0.0, "say": "going up", "building": True,
+            "bar_ts": 5.0}
+
+    def test_an_empty_frame_does_not_wipe_a_good_reading(self, page_js):
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSaySeq",
+                     [{"journal": {"chartsay": self.GOOD}}, {}])
+        assert "GOING UP" in out
+        assert "waiting" not in out
+
+    def test_a_journal_error_frame_does_not_wipe_it(self, page_js):
+        """THE ONE CARRIER THAT ALWAYS RUNS. A step that raised
+        used to arrive as a journal with no reading in it."""
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSaySeq",
+                     [{"journal": {"chartsay": self.GOOD}},
+                      {"journal": {"error": "KeyError: x"}}])
+        assert "GOING UP" in out
+
+    def test_the_poll_does_not_wipe_what_the_socket_painted(self, page_js):
+        """THE RACE AS IT ACTUALLY HAPPENS: socket frame, then a
+        poll whose payload carries no reading."""
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSaySeq",
+                     [{"journal": {"chartsay": self.GOOD}},
+                      {"cascade": {"state": "aligned"}, "journal": {}}])
+        assert "GOING UP" in out
+
+    def test_before_anything_has_painted_it_still_says_waiting(self, page_js):
+        """UNTIL A REAL BLOCK HAS ARRIVED, "waiting" IS THE
+        TRUTH. The guard must not turn an empty page into a
+        blank one."""
+        from tests.test_stack_strip import run_js
+        assert "waiting for the candle" in run_js(page_js,
+                                                  "chartSaySeq", [{}])
+
+    def test_a_present_block_still_replaces_the_line(self, page_js):
+        """THE GUARD IS ABOUT ABSENCE, not about holding the last
+        good reading forever. A block that arrives wins."""
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSaySeq",
+                     [{"journal": {"chartsay": self.GOOD}},
+                      {"journal": {"chartsay": {
+                          "word": "GOING DOWN", "way": "down",
+                          "state": "down", "off": 0.0,
+                          "say": "going down", "building": True,
+                          "bar_ts": 6.0}}}])
+        assert "GOING DOWN" in out
+        assert "GOING UP" not in out
+
+    def test_a_present_but_empty_block_says_so_rather_than_waiting(
+            self, page_js):
+        """"WAITING" MEANT TWO DIFFERENT THINGS -- no block, and a
+        block with no candle in it. They have different causes and
+        now they have different words."""
+        from tests.test_stack_strip import run_js
+        out = run_js(page_js, "chartSaySeq",
+                     [{"journal": {"chartsay": {
+                         "word": "", "say": "", "building": True}}}])
+        assert "has not printed yet" in out
+        assert "waiting for the candle" not in out
+
+    def test_the_journal_error_path_still_carries_the_key(self):
+        """BELT AND BRACES. The guard handles a missing block, and
+        the route stops producing one."""
+        src = (SRC / "web.py").read_text()
+        i = src.index('out["journal"] = {"error": f"{type(exc).__name__}')
+        assert '"chartsay"' in src[i:i + 700]

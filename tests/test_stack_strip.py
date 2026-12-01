@@ -135,7 +135,17 @@ globalThis.__probe = {
     return out;
   },
   chartSay(d) {
+    _sayPainted = false;
     paintChartSay(d);
+    return document.getElementById('chartSay').innerHTML;
+  },
+  /* A SEQUENCE of payloads through the one painter, so a test
+     can show that a later empty frame does not wipe an earlier
+     good reading. */
+  chartSaySeq(frames) {
+    _sayPainted = false;
+    _chirpTs = null;
+    for (const f of frames) paintChartSay(f);
     return document.getElementById('chartSay').innerHTML;
   },
   /* THE CHIRP, over a sequence of payloads. Returns how many

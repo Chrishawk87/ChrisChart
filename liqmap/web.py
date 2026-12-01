@@ -7006,7 +7006,16 @@ def create_app() -> FastAPI:
         try:
             out["journal"] = _journal_step(rt, coin, out)
         except Exception as exc:                        # noqa: BLE001
-            out["journal"] = {"error": f"{type(exc).__name__}: {exc}"}
+            # THE READING RIDES IN THIS BLOCK, so an error here
+            # must not take the key with it -- the painter would
+            # be handed a journal with no reading and, before the
+            # guard above, wiped a good one.
+            out["journal"] = {"error": f"{type(exc).__name__}: {exc}",
+                              "chartsay": {
+                                  "say": "", "word": "", "state": "",
+                                  "way": "", "off": 0.0, "bar_ts": 0.0,
+                                  "building": False, "lower": {},
+                                  "why": f"{type(exc).__name__}: {exc}"}}
 
         if book is not None and not book.empty:
             out["book"] = {
@@ -20627,6 +20636,9 @@ function paintJournal(d) {
    is worse than none, so the line says so until the context is
    running. */
 let _chirpTs = null;
+/* Has a real block ever been painted. Until one has, "waiting"
+   is the truth; after that, silence from one carrier is not. */
+let _sayPainted = false;
 
 function chirpOn() {
   try { return localStorage.getItem('liqmap_chirp') !== '0'; }
@@ -20680,13 +20692,34 @@ function paintChartSay(d) {
      frame from the one-second poll, or an older server, still
      paints -- one painter, two carriers, never two painters. */
   const c = (d && (d.chartsay
-                   || ((d.journal || {}).chartsay))) || {};
+                   || ((d.journal || {}).chartsay))) || null;
+
+  /* A MISSING BLOCK IS NO NEWS, NOT NO CANDLE.
+
+     Chris: "its saying waiting on candle and the candle is
+     already printing". TWO painters call this -- `paintJournal`
+     on every print and `paintCascade` on the one-second poll --
+     and either can be handed a payload with no block in it: the
+     journal's own error path returns `{error}` and nothing else,
+     and an older server put the key somewhere this does not
+     look. Whichever arrived second used to wipe a perfectly good
+     reading and replace it with "waiting".
+
+     So an absent block leaves the line exactly as it is. Only a
+     block that is actually present may change what it says. */
+  if (!c) {
+    if (!_sayPainted) {
+      el.innerHTML = '<span class="thin">waiting for the candle</span>';
+    }
+    return;
+  }
+  _sayPainted = true;
   chirpFor(c);
   chirpNote();
   if (!c.word) {
     el.innerHTML = '<span class="thin">'
       + (c.why ? 'the reader could not run (' + esc(c.why) + ')'
-               : esc(c.say || 'waiting for the candle'))
+               : esc(c.say || 'the candle has not printed yet'))
       + '</span>';
     return;
   }
