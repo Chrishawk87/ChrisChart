@@ -8401,9 +8401,19 @@ def create_app() -> FastAPI:
             d = cur.to_dict()
             return {"dir": ("" if str(d.get("last_dir")) == "flat"
                             else str(d.get("last_dir") or "")),
+                    # ALL FOUR OFF THE TRADED PRICE.
+                    #
+                    # `open/high/low/close` on this window are the
+                    # BOOK's, and they are not on the same scale as
+                    # `last_*`. Taking the open and close from one
+                    # set and the high and low from the other put a
+                    # high of 1.8e12 on a chart priced in thousands
+                    # -- which is a reference level drawn somewhere
+                    # off the screen, and the distance to it is the
+                    # whole point of the line.
                     "o": float(d.get("last_open") or 0.0),
-                    "h": float(d.get("high") or 0.0),
-                    "l": float(d.get("low") or 0.0),
+                    "h": float(d.get("last_high") or 0.0),
+                    "l": float(d.get("last_low") or 0.0),
                     "c": float(d.get("last_close") or 0.0),
                     "start_ts": float(d.get("start_ts") or 0.0),
                     "trades": int(d.get("trades") or 0)}
@@ -23385,6 +23395,49 @@ function drawChart() {
       axisChip(g, CH_PAD.l + plotW + 1, lastY + 18, fmtLeft(left),
                left < 30 ? down : dim, bg, 'left');
     }
+  }
+
+  /* ---- the timeframe's OPENING PRICE -------------------------------
+
+     Chris: "i want you to mark with a line white line that shows
+     the 15 minute time frames open what this is going to do is
+     give you a reference to the opening price of the 15m and what
+     the 5000x2000 or whatever we choose is doing in conjunction to
+     that area moving to or away from that".
+
+     THE REAL WINDOW'S OPEN, which is why it is gated on `real`.
+     The bucket's own open is the first charted bar's open, and on
+     a coarse pair that bar can have started well before the period
+     did -- a reference level that is a few points off the actual
+     open is worse than none, because it is the distance to it that
+     is being read.
+
+     `--ink` RATHER THAN A LITERAL WHITE. It is white on the dark
+     theme, which is the one he is looking at, and stays visible on
+     the light one instead of disappearing into the background.
+
+     DRAWN AFTER THE CANDLES so a body cannot hide it. It is a
+     level being measured against, so it has to be findable at a
+     glance rather than hunted for between bars. */
+
+  const tfLive = (over && over.buckets && over.buckets.length)
+    ? over.buckets[over.buckets.length - 1] : null;
+  const tfOpen = (tfLive && tfLive.real) ? Number(tfLive.o) : 0;
+  if (tfOpen > 0) {
+    const oy = Math.round(y(tfOpen)) + 0.5;
+    g.strokeStyle = ink; g.globalAlpha = 0.85; g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(CH_PAD.l, oy);
+    g.lineTo(CH_PAD.l + plotW, oy);
+    g.stroke(); g.globalAlpha = 1;
+    /* THE PRICE ON THE AXIS, the same way every other level on this
+       chart is labelled -- an unlabelled rule is one more line to
+       work out rather than a reference. */
+    axisChip(g, CH_PAD.l + plotW + 1, y(tfOpen), chPx(tfOpen), ink, bg,
+             'left');
+    g.fillStyle = ink; g.globalAlpha = 0.75; g.textAlign = 'left';
+    g.fillText((over.label || '') + ' open', CH_PAD.l + 4, oy - 4);
+    g.globalAlpha = 1;
   }
 
   /* ---- the agent's trades, ON the candle ---------------------------- */

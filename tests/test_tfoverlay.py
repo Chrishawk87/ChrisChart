@@ -1229,3 +1229,195 @@ class TestTheWindowsAreMadeIfNothingElseMadeThem:
         pr = ((d.get("journal") or {}).get("chartsay") or {}).get("pair")
         assert pr["tf_dir"] == "up", pr
         assert pr["word"], pr
+
+
+class TestTheOpeningPriceLine:
+    """Chris: "i want you to mark with a line white line that shows
+    the 15 minute time frames open what this is going to do is
+    give you a reference to the opening price of the 15m and what
+    the 5000x2000 or whatever we choose is doing in conjunction to
+    that area moving to or away from that ... nothing changes but
+    that 15 minute opening price line"."""
+
+    BARS = [{"ts": i * 60.0, "o": 100.0 + i, "h": 101.0 + i,
+             "l": 99.0 + i, "c": 100.5 + i, "v": 10} for i in range(6)]
+
+    @classmethod
+    def _data(cls, open_px=97.25, real=True, on=True):
+        d = {"bars": list(cls.BARS), "source": "fused",
+             "interval": "5000x2000"}
+        if on:
+            d["tf_overlay"] = {
+                "period_s": 900, "label": "15m",
+                "buckets": [{"bucket": 0, "i0": 0, "i1": 5,
+                             "o": open_px, "h": 110.0, "l": 96.0,
+                             "c": 105.5, "ts": 0.0, "bars": 6,
+                             "live": True, "dir": "up",
+                             "partial": False, "real": real}]}
+        return d
+
+    @staticmethod
+    def _texts(out):
+        assert not out.get("error"), out.get("error")
+        return [str(o[1]) for o in out["ops"] if o[0] == "fillText"]
+
+    def test_the_line_is_drawn_and_labelled(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        t = self._texts(run_js(page_js, "drawOps", self._data(), None))
+        assert "15m open" in t, t
+        # THE PRICE ON THE AXIS, like every other level here.
+        assert any("97.25" in x for x in t), t
+
+    def test_the_label_follows_the_period(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        d = self._data()
+        d["tf_overlay"]["label"] = "5m"
+        t = self._texts(run_js(page_js, "drawOps", d, None))
+        assert "5m open" in t, t
+
+    def test_no_line_when_the_overlay_is_off(self, page_js):
+        """"nothing changes but that 15 minute opening price line"
+        -- so with the overlay off, nothing changes at all."""
+        from tests.test_stack_strip import run_js
+
+        t = self._texts(run_js(page_js, "drawOps",
+                               self._data(on=False), None))
+        assert not any("open" in x for x in t), t
+
+    def test_no_line_without_the_real_window(self, page_js):
+        """A LEVEL THAT IS NOT THE OPEN IS WORSE THAN NO LEVEL.
+
+        The bucket's own open is the first charted bar's open, and
+        on a coarse pair that bar can have started well before the
+        period did. The distance to this line is the whole point
+        of it, so it is drawn only from the real window.
+        """
+        from tests.test_stack_strip import run_js
+
+        t = self._texts(run_js(page_js, "drawOps",
+                               self._data(real=False), None))
+        assert not any("open" in x for x in t), t
+
+    def test_it_is_drawn_at_the_opening_price(self, page_js):
+        """NOT MERELY DRAWN -- drawn in the right place. Two
+        different opens must put the rule at two different heights,
+        and the lower price lower on the chart."""
+        from tests.test_stack_strip import run_js
+
+        def rule_y(px):
+            out = run_js(page_js, "drawOps", self._data(open_px=px), None)
+            assert not out.get("error"), out.get("error")
+            ops = out["ops"]
+            # The chip names the price; the rule is the horizontal
+            # pair of moveTo/lineTo immediately before it.
+            at = [n for n, o in enumerate(ops)
+                  if o[0] == "fillText" and f"{px:.2f}" in str(o[1])]
+            assert at, [o for o in ops if o[0] == "fillText"]
+            ys = [o[2] for n, o in enumerate(ops)
+                  if o[0] == "lineTo" and n < at[0]]
+            return ys[-1]
+
+        hi, lo = rule_y(104.0), rule_y(97.25)
+        assert hi != lo
+        # Lower price, further DOWN the canvas: y grows downward.
+        assert lo > hi, (lo, hi)
+
+
+class TestTheWindowAndTheBarsSharePriceScale:
+    """THE BUG THIS CLASS EXISTS FOR, and it was found by looking
+    at the chart rather than by any test.
+
+    The clock window carries TWO sets of prices: `open/high/low/
+    close` from the book and `last_open/last_high/last_low/
+    last_close` from the traded tape. They are not on the same
+    scale. The open and close were taken from one set and the high
+    and low from the other, which put a high of 1.8e12 on a chart
+    priced in thousands -- a reference level somewhere off the
+    screen, when the distance to it is the entire point of it.
+    """
+
+    @staticmethod
+    def _one_tape(monkeypatch):
+        """ONE TAPE FEEDING BOTH, which is how production runs:
+        the clock window and the fused bars are handed the same
+        decoded price by `Tape.offer`. Building the bars
+        separately is what hid the mismatch.
+        """
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from liqmap.fusedbar import FusedBars
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = {p: ClockWindows(period_s=p)
+                          for p in (60.0, 300.0, 900.0)}
+        tape.clockwin = tape.clockwins[900.0]
+        tape.fusedbars = {(5_000, 2_000): FusedBars(tick_target=400,
+                                                    ofi_target=1)}
+        tick = 250_000_000
+        base = 2_700_000.0
+        for i in range(2400):
+            px = 6800.0 + (i % 200) * 0.25
+            raw = int(px * 1e9)
+            tape.offer(_Rec(int((base + i * 0.2) * 1e9), raw, 2.0, "B",
+                            raw, raw + tick, 100, 100))
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    def test_the_fixture_fed_both(self, monkeypatch):
+        _rt, tape = self._one_tape(monkeypatch)
+        assert tape.clockwins[900.0].current is not None
+        assert tape.fusedbars[(5_000, 2_000)].rows(
+            limit=9, include_live=True)
+
+    def test_the_open_line_lands_among_the_bars(self, client,
+                                                monkeypatch):
+        """The level has to sit in the same numbers the candles
+        are drawn from, or it is not on the chart at all."""
+        _rt, _tape = self._one_tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        ch = client.get("/api/chart",
+                        params={"coin": "ES", "interval": "5000x2000",
+                                "bars": 300}, headers=H).json()
+        bars = ch["bars"]
+        live = (ch.get("tf_overlay") or {}).get("buckets", [])[-1]
+        assert live.get("real") is True, live
+        lo = min(b["l"] for b in bars)
+        hi = max(b["h"] for b in bars)
+        span = (hi - lo) or 1.0
+        # EVERY ONE OF THE FOUR, not just the open -- the high was
+        # the one that was wrong, and it sets the wash's extent.
+        for k in ("o", "h", "l", "c"):
+            v = float(live[k])
+            assert lo - span <= v <= hi + span, (k, v, lo, hi)
+
+    def test_all_four_come_from_the_traded_price(self, client,
+                                                 monkeypatch):
+        """The two sets differ by a factor of a billion here, so
+        one field taken from the wrong one is unmissable."""
+        _rt, tape = self._one_tape(monkeypatch)
+        cur = tape.clockwins[900.0].current.to_dict()
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": "5000x2000",
+                           "bars": 300}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        bar = (((d.get("journal") or {}).get("chartsay") or {})
+               .get("pair") or {}).get("tf_bar") or {}
+        assert bar, d.get("journal")
+        for ours, theirs in (("o", "last_open"), ("h", "last_high"),
+                             ("l", "last_low"), ("c", "last_close")):
+            assert float(bar[ours]) == float(cur[theirs]), (ours, bar, cur)

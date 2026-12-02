@@ -80,7 +80,11 @@ const store = {};
 const ls = { getItem: k => (k in store ? store[k] : null),
              setItem: (k,v) => { store[k] = String(v); },
              removeItem: k => { delete store[k]; } };
+const theme = {'--up':'#2aa', '--down':'#a22', '--dim':'#888',
+               '--line':'#333', '--ink':'#eee', '--panel':'#111',
+               '--accent':'#fa0', '--bg':'#000'};
 const ctx = { document: doc, console, localStorage: ls, sessionStorage: ls,
+  getComputedStyle: () => ({getPropertyValue: n => theme[n] || '#888'}),
   setTimeout: ()=>0, setInterval: ()=>0, clearTimeout(){}, clearInterval(){},
   requestAnimationFrame: ()=>0, cancelAnimationFrame(){},
   fetch: () => Promise.resolve({ok:true, json: async()=>({}),
@@ -211,6 +215,31 @@ globalThis.__probe = {
     chartView = {count: count, offset: offset, scale: 1, shift: 0};
     const s = chartSlice();
     return {start: s.start, drawn: s.bars.length, offset: s.offset};
+  },
+  /* WHAT drawChart ACTUALLY PUTS ON THE CANVAS. The stub's 2d
+     context swallows every call, so a thing that is computed and
+     never drawn passes every other probe here -- which has
+     happened once already. This records the calls instead.
+     NO BACKTICKS IN HERE. */
+  drawOps(data, view) {
+    const ops = [];
+    const rec = new Proxy({}, {
+      get: (t, k) => {
+        if (k === 'measureText') return () => ({width: 20});
+        if (k === 'getContext') return () => rec;
+        if (typeof k === 'string') {
+          return (...a) => { ops.push([k].concat(a)); };
+        }
+        return undefined;
+      },
+      set: (t, k, v) => { ops.push(['=' + String(k), v]); return true; }
+    });
+    const cv = document.getElementById('sugChart');
+    cv.getContext = () => rec;
+    chartData = data;
+    chartView = view || {count: 90, offset: 0, scale: 1, shift: 0};
+    try { drawChart(); } catch (e) { return {error: String(e)}; }
+    return {ops: ops};
   },
   jnlQuery(id, value) {
     document.getElementById(id).value = String(value);
