@@ -1090,6 +1090,11 @@ class Runtime:
                 # nobody touches twice.
                 from .clockwin import ClockWindows
                 svc.tape.clockwins = {
+                    # THE MINUTE IS HERE BECAUSE THE OVERLAY
+                    # OFFERS IT. A period on the selector with no
+                    # window behind it falls back to the 15-minute
+                    # one and reads the wrong candle silently.
+                    60.0: ClockWindows(period_s=60.0),
                     300.0: ClockWindows(period_s=300.0),
                     900.0: ClockWindows(period_s=900.0)}
                 svc.tape.clockwin = svc.tape.clockwins[900.0]
@@ -5277,8 +5282,27 @@ def create_app() -> FastAPI:
                 p_ = int(getattr(s_, "tf_overlay_s", 0) or 0)
                 if p_ <= 0:
                     return None
+                bks = _tfo.buckets(rows_, p_)
+                # THE LIVE RECTANGLE IS THE REAL CANDLE.
+                #
+                # The closed ones are history and the bars they
+                # were cut from are the best record of them here.
+                # The one still forming is the one the verdict is
+                # about, so it is drawn from the same window the
+                # verdict read -- otherwise the cell can say DOWN
+                # over a rectangle painted green, which is worse
+                # than either alone.
+                w = _say_window(rt, p_)
+                if bks and w and w.get("c"):
+                    live = bks[-1]
+                    live.update({
+                        "o": w["o"] or live["o"],
+                        "h": max(w["h"] or 0.0, live["h"]),
+                        "l": min(w["l"] or live["l"], live["l"]),
+                        "c": w["c"], "dir": w.get("dir", ""),
+                        "real": True})
                 return {"period_s": p_, "label": _tfo.label(p_),
-                        "buckets": _tfo.buckets(rows_, p_)}
+                        "buckets": bks}
             except Exception:                           # noqa: BLE001
                 # AN OVERLAY THAT CAN TAKE THE CHART DOWN is worse
                 # than no overlay. The candles are the point.
@@ -8317,6 +8341,75 @@ def create_app() -> FastAPI:
             return {"per_bar": tb, "dir": "", "prints": 0,
                     "why": f"{type(exc).__name__}: {exc}"}
 
+    def _ensure_windows(rt_) -> None:
+        """The clock windows exist, for every period on offer.
+
+        IDEMPOTENT, and it never replaces one that is already
+        running -- a window rebuilt mid-period loses its open and
+        the candle it reports would start again from wherever
+        price happens to be.
+        """
+        from .clockwin import ClockWindows
+
+        svc = getattr(rt_, "ofi", None)
+        tape = getattr(svc, "tape", None) if svc else None
+        if tape is None:
+            return
+        wins = getattr(tape, "clockwins", None)
+        if wins is None:
+            wins = {}
+        for p_ in (60.0, 300.0, 900.0):
+            if float(p_) not in wins:
+                wins[float(p_)] = ClockWindows(period_s=float(p_))
+        tape.clockwins = wins
+        if getattr(tape, "clockwin", None) is None:
+            tape.clockwin = wins[900.0]
+
+    def _say_window(rt_, period_s: int) -> dict:
+        """The REAL time candle in progress, off the live tape.
+
+        Chris: "its not looking at the real time 15 minute
+        timeframe and the realtime 10,000 by 4000 this is suppose
+        to be synergistic reading in tune with each other".
+
+        `ClockWindows` is the engine's own, updated on every book
+        and every trade, and it is the same object the fifteen
+        -minute panel draws -- so this is the candle on his
+        screen, not a reconstruction of it.
+
+        PRICE, NOT THE BOOK. `last_dir` is the traded price close
+        against the traded price open, which is what green and red
+        mean on a time candle anywhere. `mid_dir` is the book's
+        and would make this cell disagree with the candle he is
+        looking at.
+        """
+        try:
+            cw = _windows_for(rt_, float(period_s))
+            if cw is None:
+                # BUILT LAZILY BY THE FOOTPRINT PANEL, so on a box
+                # where nothing has opened it yet there is no
+                # window at all. Making them here costs one object
+                # per period and an O(1) add per event, and it is
+                # the same construction the warm-up does -- the
+                # alternative is this cell silently falling back
+                # to the reconstruction it was just taken off.
+                _ensure_windows(rt_)
+                cw = _windows_for(rt_, float(period_s))
+            cur = getattr(cw, "current", None) if cw else None
+            if cur is None:
+                return {}
+            d = cur.to_dict()
+            return {"dir": ("" if str(d.get("last_dir")) == "flat"
+                            else str(d.get("last_dir") or "")),
+                    "o": float(d.get("last_open") or 0.0),
+                    "h": float(d.get("high") or 0.0),
+                    "l": float(d.get("low") or 0.0),
+                    "c": float(d.get("last_close") or 0.0),
+                    "start_ts": float(d.get("start_ts") or 0.0),
+                    "trades": int(d.get("trades") or 0)}
+        except Exception:                               # noqa: BLE001
+            return {}
+
     # HOW FAR BACK THE TIME CANDLE LOOKS, in count bars. A
     # 15-minute period holds a handful of fused bars on a busy
     # tape and a couple on a quiet one; this is a ceiling well
@@ -8454,12 +8547,23 @@ def create_app() -> FastAPI:
                 # bars wearing a clock's name -- so the period's
                 # own window is fetched when, and only when, the
                 # overlay is on.
+                # THE REAL WINDOW IS THE TIMEFRAME. The rows are
+                # still passed because the module reports what it
+                # was looking at, but the direction comes off the
+                # engine's live clock window -- so a coarse pair
+                # whose bar spans most of the period is read
+                # against the actual candle rather than against a
+                # reconstruction of it that had nothing to say.
+                win = _say_window(rt_, p_) if p_ > 0 else {}
                 rows_tf = (bld.rows(limit=TF_WINDOW_BARS,
                                     include_live=True)
                            if (p_ > 0 and bld is not None) else rows)
                 pair_ = _tfo.read(
                     rows_tf, p_,
-                    state=str(out_.get("state") or ""))
+                    state=str(out_.get("state") or ""),
+                    tf_dir=(win.get("dir", "") if win else None))
+                if win:
+                    pair_["tf_bar"] = win
                 pair_.pop("buckets", None)
                 pair_["pair"] = [int(pair[0]), int(pair[1])]
             except Exception as exc:                    # noqa: BLE001

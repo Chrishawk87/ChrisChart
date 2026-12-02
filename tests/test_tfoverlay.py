@@ -20,6 +20,7 @@ SRC = pathlib.Path(__file__).resolve().parent.parent / "liqmap"
 sys.path.insert(0, str(SRC.parent))
 
 from liqmap import tfoverlay as tf  # noqa: E402
+from liqmap.web import runtime as web_rt  # noqa: E402
 from tests.test_cme_panels import client  # noqa: E402,F401
 from tests.test_stack_strip import page_js  # noqa: E402,F401
 
@@ -944,3 +945,287 @@ class TestABarThatIsTheWholePeriodSaysNothing:
         assert pr.get("tf_dir") == "", pr
         assert pr.get("word") == "", pr
         assert "nothing to compare" in str(pr.get("say") or ""), pr
+
+
+class TestItReadsTheRealTimeframe:
+    """Chris: "its not looking at the real time 15 minute
+    timeframe and the realtime 10,000 by 4000 this is suppose to
+    be synergistic reading in tune with each other".
+
+    THE BUG THIS CLASS EXISTS FOR. The 15-minute candle was
+    RECONSTRUCTED out of the count bars on the chart. On the
+    coarse pairs one bar can be most of a period, so there was
+    nothing to reconstruct from, and the cell showed its label and
+    a dash -- "15m x 10,000x4000 - thats it". The engine keeps the
+    real window, built off the tape event by event; that is the
+    timeframe now.
+    """
+
+    @staticmethod
+    def _fed(monkeypatch, up=True, minutes=40):
+        """A tape with its clock windows running, fed a trend.
+
+        THE WINDOWS MUST EXIST BEFORE THE TAPE IS FED -- the tape
+        only updates the ones it has, so building them afterwards
+        leaves them empty and the test would pass on the fallback
+        it is meant to be testing.
+        """
+        import time as _t
+
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = {p: ClockWindows(period_s=p)
+                          for p in (60.0, 300.0, 900.0)}
+        tape.clockwin = tape.clockwins[900.0]
+
+        tick = 250_000_000
+        px = 6800 * 4 * tick // 4
+        now = _t.time()
+        t = now - minutes * 60.0
+        step = 0.5
+        while t < now:
+            px += tick if up else -tick
+            tape.offer(_Rec(int(t * 1e9), int(px), 2.0, "B",
+                            int(px), int(px + tick), 100, 100))
+            t += step
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    @staticmethod
+    def _one_huge_bar(tape, pair=(10_000, 4_000)):
+        """A single fused bar covering the whole window -- which
+        is the normal shape of the coarsest pair on a quiet tape,
+        and the shape that used to read blank."""
+        from liqmap.fusedbar import FusedBars
+
+        b = FusedBars(tick_target=10_000_000, ofi_target=10_000_000)
+        t, px = 0.0, 6800.0
+        for _ in range(400):
+            t += 0.05
+            px += 0.05
+            b.on_book(t, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "B")
+        tape.fusedbars = {pair: b}
+        assert len(b.rows(limit=99, include_live=True)) == 1
+        return b
+
+    def _read(self, client, pair=(10_000, 4_000)):
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES",
+                           "interval": f"{pair[0]}x{pair[1]}",
+                           "bars": 300}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        return cs, (cs.get("pair") or {})
+
+    def test_the_window_really_has_a_direction(self, monkeypatch):
+        """Or everything below passes on an empty window."""
+        _rt, tape = self._fed(monkeypatch, up=True)
+        cur = tape.clockwins[900.0].current
+        assert cur is not None and cur.last_dir == "up", cur
+
+    def test_a_single_bar_on_the_coarse_pair_still_reads(
+            self, client, monkeypatch):
+        """HIS EXACT COMPLAINT. One 10,000x4,000 bar spanning the
+        period used to leave the cell at `15m x 10000x4000 -`."""
+        _rt, tape = self._fed(monkeypatch, up=True)
+        self._one_huge_bar(tape)
+        cs, pr = self._read(client)
+        assert pr.get("on") is True, pr
+        assert pr.get("tf_dir") == "up", pr
+        assert pr.get("word"), pr
+        assert pr["word"] in tf.WORDS.values(), pr
+
+    def test_the_timeframe_follows_the_tape_not_the_bars(
+            self, client, monkeypatch):
+        """THE TWO MUST BE ABLE TO DISAGREE. The bar is climbing;
+        the tape, and so the real 15-minute candle, is falling. A
+        reading taken off the bars could never say that."""
+        _rt, tape = self._fed(monkeypatch, up=False)
+        self._one_huge_bar(tape)         # the fused bar goes UP
+        cs, pr = self._read(client)
+        assert cs.get("state") in ("up", "up_pullback"), cs
+        assert pr.get("tf_dir") == "down", pr
+        assert pr["word"] in ("NOT THE SAME", "TRUE PULLBACK"), pr
+
+    def test_it_reports_the_real_candle_beside_the_verdict(
+            self, client, monkeypatch):
+        """So a wrong-looking verdict can be checked against the
+        candle it was taken from rather than argued about."""
+        _rt, tape = self._fed(monkeypatch, up=True)
+        self._one_huge_bar(tape)
+        _cs, pr = self._read(client)
+        bar = pr.get("tf_bar") or {}
+        assert bar.get("c"), pr
+        assert bar.get("o"), pr
+        assert bar["c"] > bar["o"], bar
+
+    def test_the_drawn_candle_is_the_one_the_verdict_read(
+            self, client, monkeypatch):
+        """A cell saying DOWN over a rectangle painted green is
+        worse than either alone."""
+        _rt, tape = self._fed(monkeypatch, up=False)
+        self._one_huge_bar(tape)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        ch = client.get("/api/chart",
+                        params={"coin": "ES", "interval": "10000x4000",
+                                "bars": 300}, headers=H).json()
+        live = (ch.get("tf_overlay") or {}).get("buckets", [])[-1]
+        assert live.get("real") is True, live
+        assert live.get("dir") == "down", live
+
+
+class TestTheWindowItReadsIsTheOneHePicked:
+    """The period on the dropdown has to be the period read. A
+    5-minute selection served by the 15-minute window is a cell
+    that looks right and is answering a different question."""
+
+    BASE = 900_000.0          # a 15-minute boundary, exactly
+
+    @classmethod
+    def _split_tape(cls, monkeypatch):
+        """One 15-minute window that is UP, whose last 5-minute
+        window is DOWN. The two answers are opposite on purpose --
+        with one tape there is no arrangement where reading the
+        wrong window passes.
+        """
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = {p: ClockWindows(period_s=p)
+                          for p in (60.0, 300.0, 900.0)}
+        tape.clockwin = tape.clockwins[900.0]
+
+        tick = 250_000_000
+
+        def feed(t0, t1, px0, px1):
+            n = max(2, int((t1 - t0) / 0.5))
+            for i in range(n):
+                t = t0 + (t1 - t0) * i / n
+                px = px0 + (px1 - px0) * i / n
+                raw = int(round(px * 4)) * (tick // 1) * 1 // 1
+                raw = int(px * 1e9)
+                tape.offer(_Rec(int(t * 1e9), raw, 2.0, "B",
+                                raw, raw + tick, 100, 100))
+
+        b = cls.BASE
+        feed(b + 1.0, b + 600.0, 6800.0, 6830.0)   # up, first ten minutes
+        feed(b + 600.0, b + 890.0, 6830.0, 6810.0)  # down, last five
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    def test_the_two_windows_really_disagree(self, monkeypatch):
+        """Or the test below passes whichever one is read."""
+        _rt, tape = self._split_tape(monkeypatch)
+        assert tape.clockwins[900.0].current.last_dir == "up"
+        assert tape.clockwins[300.0].current.last_dir == "down"
+
+    @pytest.mark.parametrize("period,want", [(900, "up"), (300, "down")])
+    def test_the_selected_period_is_the_one_read(self, client,
+                                                 monkeypatch, period,
+                                                 want):
+        from liqmap.fusedbar import FusedBars
+
+        _rt, tape = self._split_tape(monkeypatch)
+        b = FusedBars(tick_target=10_000_000, ofi_target=10_000_000)
+        t, px = 0.0, 6800.0
+        for _ in range(300):
+            t += 0.05
+            px += 0.05
+            b.on_book(t, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "B")
+        tape.fusedbars = {(10_000, 4_000): b}
+
+        H = {"Authorization": "Bearer t0ken"}
+        client.post(f"/api/journal/settings?coin=ES&tf_overlay_s={period}",
+                    headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": "10000x4000",
+                           "bars": 200}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        pr = ((d.get("journal") or {}).get("chartsay") or {}).get("pair")
+        assert pr["period_s"] == period, pr
+        assert pr["tf_dir"] == want, pr
+
+
+class TestTheWindowsAreMadeIfNothingElseMadeThem:
+    """`ClockWindows` are built lazily by the footprint panel. On a
+    box where nothing has opened it, there is no window at all --
+    and this cell would fall back to the reconstruction it was
+    just taken off, silently."""
+
+    def test_a_tape_with_no_windows_gets_them_and_then_reads(
+            self, client, monkeypatch):
+        from liqmap.clockwin import ClockWindows  # noqa: F401
+        from liqmap.cme_tape import Tape
+        from liqmap.fusedbar import FusedBars
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = None                 # NOTHING HAS BUILT THEM
+        tape.clockwin = None
+        b = FusedBars(tick_target=10_000_000, ofi_target=10_000_000)
+        for i in range(200):
+            px = 6800.0 + i * 0.05
+            b.on_book(i * 0.05, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(i * 0.05, px, 2.0, "B")
+        tape.fusedbars = {(10_000, 4_000): b}
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        # THE FIRST READ MAKES THEM. It has nothing to report yet,
+        # and that is honest -- the window starts here.
+        client.get("/api/read",
+                   params={"coin": "ES", "interval": "15m",
+                           "timeframes": "15m,5m,1m"}, headers=H)
+        assert sorted((tape.clockwins or {}).keys()) == [60.0, 300.0,
+                                                         900.0]
+
+        # NOW THE TAPE RUNS, and the window it just made fills.
+        base = 1_800_000.0
+        tick = 250_000_000
+        for i in range(400):
+            px = 6800.0 + i * 0.05
+            raw = int(px * 1e9)
+            tape.offer(_Rec(int((base + i * 0.5) * 1e9), raw, 2.0, "B",
+                            raw, raw + tick, 100, 100))
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        pr = ((d.get("journal") or {}).get("chartsay") or {}).get("pair")
+        assert pr["tf_dir"] == "up", pr
+        assert pr["word"], pr

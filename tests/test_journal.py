@@ -1544,14 +1544,27 @@ class TestTheWindowIsSelectable:
 
     AUTH = {"Authorization": "Bearer t0ken"}
 
-    def test_both_periods_are_built(self, client, monkeypatch):
+    def test_every_offered_period_is_built(self, client, monkeypatch):
+        """EVERY PERIOD ANYTHING OFFERS, not an exact pair.
+
+        This asserted exactly {300, 900}. The minute was then added
+        because the timeframe overlay offers it, and a period on a
+        selector with no window behind it falls back to the
+        15-minute one and reads the wrong candle without saying
+        so. The claim worth keeping is that nothing is offered
+        which is not built.
+        """
+        from liqmap.tfoverlay import PERIODS
         from tests.test_cme_panels import _cme
 
         rt, tape = _cme(monkeypatch)
         rt.footprint(rule="1m", volume=0, min_volume=0, multiplier=4.0)
         if getattr(rt, "_candlerec", None):
             rt._candlerec.stop()
-        assert set(tape.clockwins) == {300.0, 900.0}
+        built = set(tape.clockwins)
+        assert {300.0, 900.0} <= built, built
+        for p_ in PERIODS:
+            assert float(p_) in built, (p_, built)
 
     def test_both_are_fed_the_same_events(self, client, monkeypatch):
         from tests.test_cme_panels import _cme

@@ -237,6 +237,23 @@ def live_dir(rows: list | None, period_s: int | float) -> str:
     return str(bks[-1]["dir"]) if bks else ""
 
 
+def _state_of(last_row: dict, state: str) -> str:
+    """The bar's state: the reader's where given, else its price.
+
+    A caller that passed NOTHING has not read the bar. A caller
+    that passed `nowhere` HAS read it and the answer was that the
+    bar is doing nothing -- falling back to close-against-open
+    there would manufacture a REAL UP out of a bar the sentence
+    beside it calls GOING NOWHERE.
+    """
+    st = str(state or "")
+    if not st:
+        return way(_n(last_row.get("o")), _n(last_row.get("c")))
+    if st not in ("up", "down", "up_pullback", "down_pullback"):
+        return ""
+    return st
+
+
 def verdict(state: str, tf_dir: str) -> str:
     """The table, for one count series against the time candle.
 
@@ -254,7 +271,8 @@ def verdict(state: str, tf_dir: str) -> str:
 
 
 def read(rows: list | None, period_s: int | float,
-         on: bool = True, state: str = "") -> dict:
+         on: bool = True, state: str = "",
+         tf_dir: str | None = None) -> dict:
     """The time candle pitted against the bar on the chart.
 
     `state` IS THE CANDLE READER'S OWN -- `fusedsay.read`'s, which
@@ -285,6 +303,35 @@ def read(rows: list | None, period_s: int | float,
     last = rs[-1]
     if not _live(last):
         return {**base, "say": "between bars"}
+
+    # THE REAL TIME CANDLE WHERE THE CALLER HAS ONE.
+    #
+    # Chris: "its not looking at the real time 15 minute timeframe
+    # and the realtime 10,000 by 4000 this is suppose to be
+    # synergistic reading in tune with each other".
+    #
+    # He is right, and the reconstruction below was the mistake.
+    # A 15-minute candle assembled out of count bars is only as
+    # good as how finely they cut the period, and on the coarse
+    # pairs one bar can BE most of the period -- which is why the
+    # cell went blank on 10,000x4,000 and said nothing at all.
+    # The engine keeps the real window, built off the tape event
+    # by event; when the caller passes its direction in, that is
+    # the timeframe, and none of the reconstruction's problems
+    # exist.
+    if tf_dir is not None:
+        d = str(tf_dir or "")
+        st_ = _state_of(last, state)
+        base2 = {**base, "tf_dir": d, "bar_state": st_,
+                 "bar_dir": ("up" if st_.startswith("up")
+                             else "down" if st_ else "")}
+        if not d or not st_:
+            return {**base2, "say": "nothing to compare yet"}
+        v = verdict(st_, d)
+        if not v:
+            return {**base2, "say": "nothing to compare yet"}
+        return {**base2, "state": v, "word": WORDS[v],
+                "say": WORDS[v].lower()}
 
     here = bks[-1]
     # A BUCKET HOLDING ONLY THE LIVE BAR IS NOT A TIME CANDLE.
@@ -328,8 +375,12 @@ def read(rows: list | None, period_s: int | float,
         # at the top of every period.
         return {**base, "say": "nothing to compare yet"}
 
-    verdict = VERDICTS.get((st, tf_dir))
-    if verdict is None:
+    # NOT `verdict` AS A NAME -- it shadows the function of that
+    # name for the whole body, including the branch above, which
+    # is an UnboundLocalError at runtime and nothing at all at
+    # import time.
+    v = VERDICTS.get((st, tf_dir))
+    if v is None:
         return {**base, "say": "nothing to compare yet"}
-    return {**base, "state": verdict, "word": WORDS[verdict],
-            "say": WORDS[verdict].lower()}
+    return {**base, "state": v, "word": WORDS[v],
+            "say": WORDS[v].lower()}
