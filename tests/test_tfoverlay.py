@@ -139,53 +139,100 @@ class TestTheTimeCandleIsAPriceCandle:
         assert tf.buckets(rows, 900)[0]["dir"] == "down"
 
 
-class TestTheThreeWords:
-    """"whats happening when they are not the same itll say not
-    the same but when they are itll say both up or both down thats
-    all"."""
+class TestTheTableHeGave:
+    """"lets say the 5000x2000 says sell pulling back and the
+    actual timeframe is green and going up thats a true pullback
+    if the 5000x2000 or whichever i select says going down or up
+    and the 15 minute candle is doing the same thats a real down"
+    -- plus the fourth case, which he chose: the bar and the
+    timeframe agree on the move and the bar is against it this
+    second."""
 
     @staticmethod
-    def _rows(tf_up: bool, bar_up: bool):
-        # One closed bar sets the period's open, one live bar
-        # carries the chart candle's own direction.
+    def _rows(tf_up: bool):
+        """One closed bar sets the period's open, one live bar
+        carries the state the reader is handed separately."""
         start, end = (10.0, 12.0) if tf_up else (12.0, 10.0)
-        mid = 11.0
-        return [bar(0, start, mid),
-                bar(300, mid, end, closed=False,
-                    dir="up" if bar_up else "down")]
+        return [bar(0, start, 11.0), bar(300, 11.0, end, closed=False)]
 
-    def test_both_up(self):
-        r = tf.read(self._rows(True, True), 900)
-        assert r["state"] == tf.BOTH_UP
-        assert r["word"] == "BOTH UP"
+    # (state, timeframe up?) -> the word on screen
+    CASES = [
+        ("down", False, "REAL DOWN"),
+        ("up", True, "REAL UP"),
+        ("down_pullback", True, "TRUE PULLBACK"),
+        ("up_pullback", False, "TRUE PULLBACK"),
+        ("down_pullback", False, "PULLING BACK IN TREND"),
+        ("up_pullback", True, "PULLING BACK IN TREND"),
+        ("down", True, "NOT THE SAME"),
+        ("up", False, "NOT THE SAME"),
+    ]
 
-    def test_both_down(self):
-        r = tf.read(self._rows(False, False), 900)
-        assert r["state"] == tf.BOTH_DOWN
-        assert r["word"] == "BOTH DOWN"
+    @pytest.mark.parametrize("state,tf_up,word", CASES)
+    def test_every_combination(self, state, tf_up, word):
+        r = tf.read(self._rows(tf_up), 900, state=state)
+        assert r["word"] == word, r
 
-    def test_time_up_bar_down_is_not_the_same(self):
-        r = tf.read(self._rows(True, False), 900)
-        assert r["state"] == tf.APART
-        assert r["word"] == "NOT THE SAME"
+    def test_his_pullback_example_in_his_words(self):
+        """"the 5000x2000 says sell pulling back and the actual
+        timeframe is green and going up thats a true pullback"."""
+        r = tf.read(self._rows(True), 900, state="down_pullback")
+        assert r["word"] == "TRUE PULLBACK"
+        assert r["tf_dir"] == "up"
+        assert r["bar_state"] == "down_pullback"
 
-    def test_time_down_bar_up_is_not_the_same(self):
-        r = tf.read(self._rows(False, True), 900)
-        assert r["state"] == tf.APART
+    def test_his_real_down_example_in_his_words(self):
+        """"if the 5000x2000 ... says going down or up and the 15
+        minute candle is doing the same thats a real down"."""
+        assert tf.read(self._rows(False), 900,
+                       state="down")["word"] == "REAL DOWN"
+        assert tf.read(self._rows(True), 900,
+                       state="up")["word"] == "REAL UP"
 
-    def test_there_is_no_fourth_word(self):
-        """"thats all". Every reading this panel has grown a fourth
-        state on has been cut back down within a day."""
-        assert set(tf.WORDS) == {tf.BOTH_UP, tf.BOTH_DOWN, tf.APART}
+    def test_the_table_covers_every_state_the_reader_can_produce(self):
+        """A state the reader can emit that the table has no row
+        for is a blank cell nobody can explain.
 
-    def test_the_word_matches_the_two_directions(self):
-        for tf_up in (True, False):
-            for bar_up in (True, False):
-                r = tf.read(self._rows(tf_up, bar_up), 900)
-                assert r["tf_dir"] == ("up" if tf_up else "down")
-                assert r["bar_dir"] == ("up" if bar_up else "down")
-                same = tf_up == bar_up
-                assert (r["state"] == tf.APART) is not same
+        THE STATES ARE TAKEN FROM THE READER, not from its source.
+        They are built with an f-string, so scanning for the
+        literal `up_pullback` finds nothing while the reader emits
+        it on every pullback.
+        """
+        from liqmap import fusedsay
+
+        shapes = [
+            # o, h, l, c -- an up bar at its high, one off it, and
+            # the mirror of each.
+            (100.0, 101.0, 100.0, 101.0),
+            (100.0, 101.5, 100.0, 100.75),
+            (101.0, 101.0, 100.0, 100.0),
+            (101.0, 101.0, 99.5, 100.25),
+        ]
+        got = set()
+        for o, h, lo, c in shapes:
+            r = fusedsay.read([{"ts": 0.0, "o": o, "h": h, "l": lo,
+                                "c": c, "close_reason": ""}])
+            got.add(r["state"])
+        assert got == {"up", "up_pullback", "down", "down_pullback"}, got
+        for st in got:
+            for d in ("up", "down"):
+                assert (st, d) in tf.VERDICTS, (st, d)
+
+    def test_going_nowhere_is_not_given_a_verdict(self):
+        """THE READER HAS READ THE BAR and the answer was that it
+        is doing nothing. Falling back to close-against-open there
+        manufactures a REAL UP out of a bar the sentence beside it
+        calls GOING NOWHERE."""
+        r = tf.read(self._rows(True), 900, state="nowhere")
+        assert r["word"] == ""
+        assert r["bar_state"] == ""
+
+    def test_there_are_five_words_and_no_more(self):
+        """"thats all" has had to be enforced on every reading
+        this panel has grown."""
+        assert set(tf.WORDS) == {tf.REAL_UP, tf.REAL_DOWN,
+                                 tf.TRUE_PULLBACK, tf.IN_TREND,
+                                 tf.APART}
+        assert set(tf.VERDICTS.values()) <= set(tf.WORDS)
 
 
 class TestAnAbsenceIsNotADisagreement:
@@ -350,7 +397,10 @@ class TestItReachesTheChart:
         pr = ((d.get("journal") or {}).get("chartsay") or {}).get("pair")
         assert pr, d.get("journal")
         assert pr["on"] is True and pr["label"] == "15m"
-        assert pr["state"] in ("", tf.BOTH_UP, tf.BOTH_DOWN, tf.APART)
+        assert pr["state"] in ("",) or pr["state"] in tf.WORDS
+        # IT NAMES THE PAIR IT READ, so two different selections
+        # cannot produce identical-looking cells.
+        assert tuple(pr["pair"]) == (5_000, 2_000), pr
         # THE BUCKETS DO NOT RIDE ON THIS ONE. They are for the
         # chart; shipping a few hundred of them down the socket on
         # every print is the kind of thing that makes a panel slow
@@ -501,3 +551,396 @@ class TestTheDrawnWindow:
         seg = src[i:src.index("/* ---- candles ---", i)]
         assert "Number(k.i0) - s.start" in seg, seg[-600:]
         assert "Number(k.i1) - s.start" in seg
+
+
+class TestItIsActuallyOnTheScreen:
+    """THE BUG THIS CLASS EXISTS FOR.
+
+    The verdict was computed on the server, shipped on every
+    payload, covered by tests -- and never rendered. From the
+    outside that is "a 15 minute overlay button on the side that
+    does nothing", and not one test noticed, because every one of
+    them stopped at the payload.
+    """
+
+    @staticmethod
+    def _say(pair):
+        return {"journal": {"chartsay": {
+            "word": "DOWN, PULLING BACK", "way": "down",
+            "state": "down_pullback", "off": 3.0, "building": True,
+            "say": "down but pulling back", "bar_ts": 5.0,
+            "lower": {"per_bar": 1000, "dir": "up"},
+            "lower2": {"per_bar": 2000, "dir": "down"},
+            "pair": pair}}}
+
+    @staticmethod
+    def _pair(state, pair=(5_000, 2_000), tf_dir="up"):
+        return {"on": True, "period_s": 900, "label": "15m",
+                "tf_dir": tf_dir, "pair": list(pair),
+                "state": state, "word": tf.WORDS.get(state, "")}
+
+    def test_the_verdict_reaches_the_element(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay",
+                     self._say(self._pair("true_pullback")))
+        assert "TRUE PULLBACK" in out, out
+        assert "15m" in out
+        # AND THE SENTENCE AND THE OTHER READERS SURVIVE IT.
+        assert "DOWN, PULLING BACK" in out
+        assert "1,000T" in out and "2,000T" in out
+
+    def test_every_word_reaches_the_element(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        for st, word in tf.WORDS.items():
+            out = run_js(page_js, "chartSay", self._say(self._pair(st)))
+            assert word in out, (st, out)
+
+    def test_it_names_the_pair_it_read(self, page_js):
+        """"if i select the 10,000x4000 thats will be the pair if
+        i select the 5000x 2000 that will be the pair" -- so the
+        cell has to say which one it is looking at, or two
+        different readings look identical."""
+        from tests.test_stack_strip import run_js
+
+        for p_ in ((10_000, 4_000), (5_000, 2_000),
+                   (2_500, 1_000), (1_000, 500)):
+            out = run_js(page_js, "chartSay",
+                         self._say(self._pair("real_up", pair=p_)))
+            assert f"{p_[0]:,}" in out, (p_, out)
+            assert f"{p_[1]:,}" in out, (p_, out)
+
+    def test_off_draws_no_cell(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say({"on": False}))
+        assert "15m" not in out, out
+        assert "DOWN, PULLING BACK" in out
+
+    def test_on_with_nothing_to_say_draws_a_dash_not_a_verdict(self,
+                                                               page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay",
+                     self._say({**self._pair(""), "tf_dir": ""}))
+        assert "15m" in out
+        for word in tf.WORDS.values():
+            assert word not in out, word
+
+    def test_the_two_agreeing_words_carry_the_direction_colour(self,
+                                                               page_js):
+        """REAL UP and REAL DOWN are a direction and are coloured
+        like one. A pullback is not a direction and is not."""
+        from tests.test_stack_strip import run_js
+
+        up = run_js(page_js, "chartSay", self._say(self._pair("real_up")))
+        assert 'class="long">REAL UP' in up, up
+        dn = run_js(page_js, "chartSay",
+                    self._say(self._pair("real_down")))
+        assert 'class="short">REAL DOWN' in dn, dn
+
+
+class TestTheVerdictAndTheSentenceReadOneBar:
+    """THE STATE IS THE READER'S OWN, passed in.
+
+    Working it out again from close-against-open can only ever
+    produce `up` or `down` -- so the two words he asked for most,
+    TRUE PULLBACK and PULLING BACK IN TREND, would never appear on
+    the live page while every unit test of the table kept passing.
+    """
+
+    @staticmethod
+    def _pullback_bar(rt, tape):
+        """A live fused bar that went UP and has come off its high.
+
+        The targets are set high enough that nothing closes the
+        bar, so the state is whatever these prints make it.
+        """
+        from liqmap.fusedbar import FusedBars
+
+        # TWO BARS INSIDE ONE PERIOD, which is what a time candle
+        # needs to be a time candle: one closed bar to open it and
+        # the live bar to carry the state. The targets are set so
+        # the first closes early and the second never does.
+        b = FusedBars(tick_target=150, ofi_target=1)
+        t, px = 0.0, 6800.0
+        # Up twenty points, closing one bar on the way...
+        for _ in range(250):
+            t += 0.1
+            px += 0.1
+            b.on_book(t, int(px * 1e9), 100, int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "B")
+        # ...then give some back, without undoing the move.
+        for _ in range(30):
+            t += 0.1
+            px -= 0.1
+            b.on_book(t, int(px * 1e9), 100, int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "A")
+        tape.fusedbars = {(5_000, 2_000): b}
+        assert len(b.rows(limit=9, include_live=True)) >= 2, \
+            "the fixture made one bar -- it proves nothing"
+        return b
+
+    def test_the_route_reports_a_pullback_on_both(self, client,
+                                                  monkeypatch):
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        self._pullback_bar(rt, tape)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        pr = cs.get("pair") or {}
+        # THE FIXTURE REALLY IS IN A PULLBACK, or this proves
+        # nothing about the two agreeing.
+        assert cs.get("state") == "up_pullback", cs
+        assert pr.get("bar_state") == "up_pullback", pr
+        assert pr.get("word") in ("TRUE PULLBACK",
+                                  "PULLING BACK IN TREND"), pr
+
+    def test_the_two_never_describe_different_candles(self, client,
+                                                      monkeypatch):
+        from tests.test_cme_panels import _cme
+        from tests.test_fusedsay import (
+            TestTheRouteRunsWithFusedBarsPresent as T)
+
+        for seed in (None, "pullback"):
+            rt, tape = _cme(monkeypatch)
+            if seed:
+                self._pullback_bar(rt, tape)
+            else:
+                T._with_bars(rt, tape)
+            H = {"Authorization": "Bearer t0ken"}
+            client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                        headers=H)
+            d = client.get("/api/read",
+                           params={"coin": "ES", "interval": "15m",
+                                   "timeframes": "15m,5m,1m"},
+                           headers=H).json()
+            cs = (d.get("journal") or {}).get("chartsay") or {}
+            pr = cs.get("pair") or {}
+            st = str(cs.get("state") or "")
+            # ONLY WHERE THERE IS A TIME CANDLE TO COMPARE WITH.
+            # A period holding just the live bar is guarded off,
+            # and the verdict is blank by design there.
+            if pr.get("tf_dir") and st in ("up", "down", "up_pullback",
+                                           "down_pullback"):
+                assert pr.get("bar_state") == st, (seed, cs, pr)
+
+
+class TestItWorksOnWhicheverPairHeSelects:
+    """Chris: "this should be across all of them 10,000x 4000,
+    5,000x2000, 2,500x1,000, and the 1000x500 ... this will be
+    individual based not the at the same time if i select the
+    10,000x4000 thats will be the pair if i select the 5000x 2000
+    that will be the pair".
+
+    ONE PAIR AT A TIME, AND ANY OF THE FOUR. The pair comes from
+    what the chart recorded drawing, so these drive it the way the
+    page does: by asking for that chart.
+    """
+
+    PAIRS = [(10_000, 4_000), (5_000, 2_000),
+             (2_500, 1_000), (1_000, 500)]
+
+    @staticmethod
+    def _builder(pair, closes=3):
+        """A series with several bars inside one period, so the
+        period has something to be read from."""
+        from liqmap.fusedbar import FusedBars
+
+        b = FusedBars(tick_target=120, ofi_target=1)
+        t, px = 0.0, 6800.0
+        for i in range(120 * closes + 60):
+            t += 0.05
+            px += 0.05 if i % 7 != 0 else -0.05
+            b.on_book(t, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "B")
+        return b
+
+    def _ask(self, client, rt, tape, pair):
+        H = {"Authorization": "Bearer t0ken"}
+        tape.fusedbars = {p: self._builder(p) for p in self.PAIRS}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        # THE CHART IS DRAWN ON THAT PAIR -- the same request the
+        # browser makes, which is what records the selection.
+        r = client.get("/api/chart",
+                       params={"coin": "ES",
+                               "interval": f"{pair[0]}x{pair[1]}",
+                               "bars": 300}, headers=H)
+        assert r.status_code == 200, r.text
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        return r.json(), (d.get("journal") or {}).get("chartsay") or {}
+
+    @pytest.mark.parametrize("pair", PAIRS)
+    def test_the_verdict_follows_the_pair_he_selected(self, client,
+                                                      monkeypatch, pair):
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        _chart, cs = self._ask(client, rt, tape, pair)
+        pr = cs.get("pair") or {}
+        assert pr.get("on") is True, pr
+        assert tuple(pr.get("pair") or ()) == pair, pr
+        assert not pr.get("why"), pr
+        # IT ACTUALLY REACHES A VERDICT on every one of them --
+        # a cell that is permanently blank is a feature that does
+        # nothing, which is how this one was reported the first
+        # time.
+        assert pr.get("tf_dir") in ("up", "down"), pr
+        assert pr.get("word"), pr
+        assert pr["word"] in tf.WORDS.values(), pr
+
+    @pytest.mark.parametrize("pair", PAIRS)
+    def test_the_chart_overlay_follows_it_too(self, client,
+                                              monkeypatch, pair):
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        chart, _cs = self._ask(client, rt, tape, pair)
+        ov = chart.get("tf_overlay")
+        assert ov and ov["buckets"], chart.get("error")
+        bars = chart["bars"]
+        for k in ov["buckets"]:
+            assert 0 <= k["i0"] <= k["i1"] < len(bars)
+
+    def test_selecting_another_pair_moves_it(self, client, monkeypatch):
+        """THE SELECTION IS WHAT DRIVES IT, not a default. Two
+        pairs in one session have to give two readings of two
+        different series."""
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        seen = []
+        for pair in ((10_000, 4_000), (1_000, 500)):
+            _chart, cs = self._ask(client, rt, tape, pair)
+            seen.append(tuple((cs.get("pair") or {}).get("pair") or ()))
+        assert seen == [(10_000, 4_000), (1_000, 500)], seen
+
+
+class TestTheTimeCandleIsTheWholePeriod:
+    """THE BUG THIS CLASS EXISTS FOR.
+
+    The sentence above the verdict only needs the bar in progress,
+    so the reading was handed TWO rows -- and built its "15-minute
+    candle" out of them. That is the last two bars wearing a
+    clock's name. It only shows up when the period's earlier bars
+    went the other way, which is exactly when the verdict matters.
+    """
+
+    @staticmethod
+    def _up_then_down(tape):
+        """One period: a long climb, then two bars back down.
+
+        Read across the whole period the time candle is UP. Read
+        across the last two bars it is DOWN. The two answers are
+        opposite on purpose.
+        """
+        from liqmap.fusedbar import FusedBars
+
+        b = FusedBars(tick_target=120, ofi_target=1)
+        t, px = 0.0, 6800.0
+        for _ in range(600):                 # five bars up
+            t += 0.05
+            px += 0.05
+            b.on_book(t, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "B")
+        for _ in range(180):                 # a bar and a half down
+            t += 0.05
+            px -= 0.05
+            b.on_book(t, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "A")
+        tape.fusedbars = {(5_000, 2_000): b}
+        return b
+
+    def test_the_two_readings_really_do_differ(self, monkeypatch):
+        """Or the test below passes whatever the window is."""
+        from tests.test_cme_panels import _cme
+
+        _rt, tape = _cme(monkeypatch)
+        b = self._up_then_down(tape)
+        whole = tf.live_dir(b.rows(limit=240, include_live=True), 900)
+        just_two = tf.live_dir(b.rows(limit=2, include_live=True), 900)
+        assert whole == "up", whole
+        assert just_two == "down", just_two
+
+    def test_the_route_reads_the_whole_period(self, client, monkeypatch):
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        self._up_then_down(tape)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": "5000x2000",
+                           "bars": 300}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        pr = ((d.get("journal") or {}).get("chartsay") or {}).get("pair")
+        assert pr and pr["tf_dir"] == "up", pr
+
+
+class TestABarThatIsTheWholePeriodSaysNothing:
+    """A bucket holding only the live bar has that bar's open and
+    that bar's close, so its direction IS the bar's direction. The
+    verdict would be the bar compared with itself -- REAL UP or
+    REAL DOWN every time, never a pullback. It happens on the
+    coarse pairs and on the one-minute period."""
+
+    @staticmethod
+    def _one_bar(tape):
+        from liqmap.fusedbar import FusedBars
+
+        b = FusedBars(tick_target=10_000_000, ofi_target=10_000_000)
+        t, px = 0.0, 6800.0
+        for _ in range(300):
+            t += 0.05
+            px += 0.05
+            b.on_book(t, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "B")
+        tape.fusedbars = {(5_000, 2_000): b}
+        rows = b.rows(limit=240, include_live=True)
+        assert len(rows) == 1, f"the fixture made {len(rows)} bars"
+        return b
+
+    def test_the_reading_declines_rather_than_agreeing_with_itself(
+            self, client, monkeypatch):
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        self._one_bar(tape)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": "5000x2000",
+                           "bars": 300}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        pr = cs.get("pair") or {}
+        # THE BAR ITSELF IS PLAINLY UP, so a verdict here would be
+        # REAL UP -- which is the bar agreeing with itself.
+        assert cs.get("state") in ("up", "up_pullback"), cs
+        assert pr.get("tf_dir") == "", pr
+        assert pr.get("word") == "", pr
+        assert "nothing to compare" in str(pr.get("say") or ""), pr

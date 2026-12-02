@@ -8317,6 +8317,12 @@ def create_app() -> FastAPI:
             return {"per_bar": tb, "dir": "", "prints": 0,
                     "why": f"{type(exc).__name__}: {exc}"}
 
+    # HOW FAR BACK THE TIME CANDLE LOOKS, in count bars. A
+    # 15-minute period holds a handful of fused bars on a busy
+    # tape and a couple on a quiet one; this is a ceiling well
+    # past either, not an estimate of it.
+    TF_WINDOW_BARS = 240
+
     def _chart_say(rt_, coin_: str) -> dict:
         """What the candle on the hybrid chart is doing.
 
@@ -8358,6 +8364,7 @@ def create_app() -> FastAPI:
             tape = getattr(svc, "tape", None) if svc else None
             books = getattr(tape, "fusedbars", None) if tape else None
             rows = []
+            bld = None
             lower = {}
             s_ = rt_.journal.settings(coin_)
             if books:
@@ -8391,9 +8398,15 @@ def create_app() -> FastAPI:
                     # route does it -- a builder made now would
                     # start empty and stay useless for as long as
                     # it took to fill.
-                    bld = books[min(
+                    near = min(
                         books, key=lambda k: (abs(int(k[0]) - pair[0])
-                                              + abs(int(k[1]) - pair[1])))]
+                                              + abs(int(k[1]) - pair[1])))
+                    # AND THE REPORTED PAIR MOVES WITH IT. Snapping
+                    # the builder and leaving the name behind makes
+                    # the cell say it read a series it did not --
+                    # the one thing a label whose whole job is
+                    # "which pair is this" must never do.
+                    bld, pair = books[near], (int(near[0]), int(near[1]))
                 if bld is not None:
                     # ONLY THE LIVE BAR IS READ, so only the live
                     # bar is fetched.
@@ -8415,13 +8428,40 @@ def create_app() -> FastAPI:
             # object. Its own guard, like the two cells beside it:
             # a reading added to this line must not be able to
             # take the line down.
+            # ONE PAIR -- THE ONE HE HAS SELECTED.
+            #
+            # Chris: "this will be individual based not the at the
+            # same time if i select the 10,000x4000 thats will be
+            # the pair if i select the 5000x 2000 that will be the
+            # pair". `rows` is already that pair's, picked from
+            # what the chart recorded drawing, so this works the
+            # same on all four without knowing which one it is.
+            #
+            # AND THE STATE IS THE READER'S OWN. `out_` is
+            # `fusedsay.read` of these same rows -- the sentence
+            # this verdict sits beside -- so the two cannot end up
+            # describing different candles.
             pair_ = {}
             try:
                 from . import tfoverlay as _tfo
 
+                p_ = int(getattr(s_, "tf_overlay_s", 0) or 0)
+                # ENOUGH BARS TO HOLD A PERIOD.
+                #
+                # `rows` is two: the sentence above only needs the
+                # bar in progress. A time candle built out of two
+                # bars is not a time candle, it is the last two
+                # bars wearing a clock's name -- so the period's
+                # own window is fetched when, and only when, the
+                # overlay is on.
+                rows_tf = (bld.rows(limit=TF_WINDOW_BARS,
+                                    include_live=True)
+                           if (p_ > 0 and bld is not None) else rows)
                 pair_ = _tfo.read(
-                    rows, int(getattr(s_, "tf_overlay_s", 0) or 0))
+                    rows_tf, p_,
+                    state=str(out_.get("state") or ""))
                 pair_.pop("buckets", None)
+                pair_["pair"] = [int(pair[0]), int(pair[1])]
             except Exception as exc:                    # noqa: BLE001
                 pair_ = {"on": False, "word": "",
                          "why": f"{type(exc).__name__}: {exc}"}
@@ -21067,7 +21107,41 @@ function paintChartSay(d) {
           : '<b style="color:var(--dim)">&mdash;</b>')
       + '</span>';
   };
-  const lower = cell(c.lower) + cell(c.lower2);
+  /* THE TIME CANDLE'S VERDICT FOR THE PAIR HE HAS SELECTED.
+
+     Chris: "this will be individual based not the at the same
+     time if i select the 10,000x4000 thats will be the pair".
+
+     IT IS DRAWN, which it was not the first time round -- the
+     verdict was computed on the server, shipped on every payload
+     and never rendered, which from the outside is "a 15 minute
+     overlay button on the side that does nothing". */
+  const P = c.pair || {};
+  const pcls = P.state === 'real_up' ? 'long'
+             : P.state === 'real_down' ? 'short' : '';
+  const tcls = P.tf_dir === 'up' ? 'long'
+             : P.tf_dir === 'down' ? 'short' : '';
+  const pairCell = P.on
+    ? '<span style="display:inline-block;margin-left:14px;'
+      + 'padding-left:14px;border-left:1px solid var(--line)">'
+      + '<span class="thin">' + esc(P.label || '')
+      + (P.pair ? ' \u00d7 ' + Number(P.pair[0]).toLocaleString()
+                  + '\u00d7' + Number(P.pair[1]).toLocaleString()
+                : '')
+      + '</span> '
+      + (P.tf_dir
+          ? '<b class="' + tcls + '" style="opacity:.7">'
+            + esc(P.tf_dir).toUpperCase() + '</b> '
+          : '')
+      + (P.word
+          ? '<b class="' + pcls + '"'
+            + (P.state === 'true_pullback' || P.state === 'in_trend'
+                ? ' style="opacity:.85"' : '')
+            + '>' + esc(P.word) + '</b>'
+          : '<b style="color:var(--dim)">&mdash;</b>')
+      + '</span>'
+    : '';
+  const lower = cell(c.lower) + cell(c.lower2) + pairCell;
   el.innerHTML =
       '<b class="' + cls + '"' + (back ? ' style="opacity:.75"' : '')
     + '>' + esc(c.word) + '</b>'

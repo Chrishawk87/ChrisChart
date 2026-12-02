@@ -9,18 +9,34 @@ time candle then the reader can read them together whats
 happening when they are not the same itll say not the same but
 when they are itll say both up or both down thats all".
 
-THREE WORDS, AND THEY ARE HIS:
+THE TWO ARE PITTED AGAINST EACH OTHER, CONTINUOUSLY.
 
-    BOTH UP        the time candle and the bar on the chart are
-                   both up.
-    BOTH DOWN      the mirror.
-    NOT THE SAME   one is up and the other is down.
+Chris: "what its supposed to do is look at the timeframe and the
+5000x2000 or whichever one i choose and pit them against each
+other continuously ... when a new 15 opens it recalculate the
+same way it will do if a new 5000x2000 opens continuously reading
+what both are doing".
 
-and nothing when either has no direction yet, because a bucket
-one print old has its close ON its open and calling that a
-disagreement would print NOT THE SAME at the top of every single
-period. An absence is not a disagreement; the cell shows a dash,
-the same as every other reader on that line.
+    REAL UP / REAL DOWN      the bar is going one way and the time
+                             candle is going the same way.
+    TRUE PULLBACK            the bar is coming back off its
+                             extreme, and the way it is coming
+                             back is the way the time candle
+                             points -- so the leg behind it was
+                             the retrace.
+    PULLING BACK IN TREND    they agree on the move, and the bar
+                             is against it this second.
+    NOT THE SAME             they point opposite ways.
+
+THE BAR'S STATE IS THE READER'S OWN, not a second opinion. What
+goes into the left of the table is the state the sentence directly
+above this verdict is already showing, so the two cannot describe
+different candles. Every reading on this panel that worked out its
+own direction has ended up contradicting the one beside it.
+
+NOTHING WHEN EITHER HAS NOTHING TO SAY. A bucket one print old has
+its close ON its open, and a bar going nowhere is going nowhere.
+The cell shows a dash, like every other reader on that line.
 
 IT IS BUILT FROM THE CHART'S OWN ROWS, not from the candle store.
 
@@ -63,16 +79,54 @@ PERIODS: tuple[int, ...] = (60, 300, 900)
 
 LABELS: dict[int, str] = {60: "1m", 300: "5m", 900: "15m"}
 
-BOTH_UP = "both_up"
-BOTH_DOWN = "both_down"
+REAL_UP = "real_up"
+REAL_DOWN = "real_down"
+TRUE_PULLBACK = "true_pullback"
+IN_TREND = "in_trend"
 APART = "apart"
 
 WORDS: dict[str, str] = {
-    BOTH_UP: "BOTH UP",
-    BOTH_DOWN: "BOTH DOWN",
+    REAL_UP: "REAL UP",
+    REAL_DOWN: "REAL DOWN",
+    TRUE_PULLBACK: "TRUE PULLBACK",
+    IN_TREND: "PULLING BACK IN TREND",
     APART: "NOT THE SAME",
 }
 
+# THE WHOLE RULE, AS A TABLE.
+#
+# Chris: "lets say the 5000x2000 says sell pulling back and the
+# actual timeframe is green and going up thats a true pullback if
+# the 5000x2000 or whichever i select says going down or up and
+# the 15 minute candle is doing the same thats a real down".
+#
+# The left key is the candle reader's own state -- the words
+# already on the screen above this one -- and the right key is
+# which way the time candle is pointing. Written out rather than
+# derived, because every attempt in this file to compute a verdict
+# from two directions has needed a special case within a day, and
+# a table is the one shape where the special case IS the entry.
+#
+#   bar went down and is still going      + time down  -> REAL DOWN
+#   bar went down and is coming back up   + time up    -> TRUE PULLBACK
+#       the down leg was the retrace, and it is resolving the way
+#       the timeframe is pointing.
+#   bar went down and is coming back up   + time down  -> PULLING BACK
+#       IN TREND: they agree on the move, the bar is against it
+#       this second.
+#   bar went down and is still going      + time up    -> NOT THE SAME
+#
+# and the mirror of each.
+VERDICTS: dict[tuple[str, str], str] = {
+    ("down", "down"): REAL_DOWN,
+    ("up", "up"): REAL_UP,
+    ("down", "up"): APART,
+    ("up", "down"): APART,
+    ("down_pullback", "up"): TRUE_PULLBACK,
+    ("up_pullback", "down"): TRUE_PULLBACK,
+    ("down_pullback", "down"): IN_TREND,
+    ("up_pullback", "up"): IN_TREND,
+}
 
 def label(period_s: int | float) -> str:
     """What to call a period on screen."""
@@ -91,6 +145,14 @@ def _n(v, default: float = 0.0) -> float:
         return float(v)
     except (TypeError, ValueError):
         return default
+
+
+def _live_row(rows: list | None) -> dict | None:
+    """The forming bar out of a list, or nothing."""
+    rs = [r for r in (rows or ()) if isinstance(r, dict)]
+    if not rs or not _live(rs[-1]):
+        return None
+    return rs[-1]
 
 
 def _live(row) -> bool:
@@ -156,19 +218,59 @@ def buckets(rows: list | None, period_s: int | float) -> list[dict]:
     return out
 
 
-def read(rows: list | None, period_s: int | float,
-         on: bool = True) -> dict:
-    """The live time candle against the live bar on the chart.
+def live_dir(rows: list | None, period_s: int | float) -> str:
+    """Which way the time candle in progress is pointing.
 
-    THE BAR'S DIRECTION IS ITS OWN. A fused bar is read by the
-    colour it is painted -- `dir` -- because that is what is on
-    the screen beside the word; a tick or time bar with no such
-    field falls back to close against open, which is the same
-    thing for those series.
+    ONE TIME CANDLE, READ ONCE. There is a single 15-minute candle
+    on the market, so when several count series are being pitted
+    against it they must all be pitted against the SAME reading of
+    it -- four rows disagreeing about what the 15-minute is doing
+    would be indefensible on screen, and it is the kind of thing
+    this panel has shipped before.
+
+    So this takes the rows of ONE series -- the finest one built,
+    whose bars subdivide the period most finely and therefore
+    reconstruct its open most faithfully -- and every verdict uses
+    what it returns.
+    """
+    bks = buckets(rows, period_s)
+    return str(bks[-1]["dir"]) if bks else ""
+
+
+def verdict(state: str, tf_dir: str) -> str:
+    """The table, for one count series against the time candle.
+
+    Blank where there is nothing to say: a bar going nowhere, a
+    time candle sitting on its open, or a state this does not
+    recognise. A verdict invented for those is a verdict printed
+    at the top of every period.
+    """
+    st, d = str(state or ""), str(tf_dir or "")
+    if st not in ("up", "down", "up_pullback", "down_pullback"):
+        return ""
+    if d not in ("up", "down"):
+        return ""
+    return VERDICTS.get((st, d), "")
+
+
+def read(rows: list | None, period_s: int | float,
+         on: bool = True, state: str = "") -> dict:
+    """The time candle pitted against the bar on the chart.
+
+    `state` IS THE CANDLE READER'S OWN -- `fusedsay.read`'s, which
+    is the sentence already on the line above this verdict.
+    Passing it in rather than working it out again is the whole
+    reason the two cannot disagree about one candle.
+
+    IT IS RECOMPUTED EVERY TIME IT IS ASKED, off the rows as they
+    stand. That is what "continuously" and "when a new 15 opens it
+    recalculate" come to: no state is carried between calls, so a
+    new time candle and a new count bar both land simply by being
+    in the rows the next call reads.
     """
     off = {"on": False, "period_s": 0, "label": "", "tf_dir": "",
-           "bar_dir": "", "state": "", "word": "", "say": "",
-           "buckets": []}
+           "bar_dir": "", "bar_state": "", "state": "", "word": "",
+           "say": "", "buckets": []}
     p = int(period_s or 0)
     if not on or p <= 0:
         return off
@@ -184,23 +286,50 @@ def read(rows: list | None, period_s: int | float,
     if not _live(last):
         return {**base, "say": "between bars"}
 
-    tf_dir = bks[-1]["dir"]
-    # `dir` IS THE PAINTED COLOUR where the series has one, so the
-    # word and the candle beside it cannot disagree.
-    bar_dir = str(last.get("dir") or "")
-    if bar_dir not in ("up", "down"):
-        bar_dir = way(_n(last.get("o")), _n(last.get("c")))
+    here = bks[-1]
+    # A BUCKET HOLDING ONLY THE LIVE BAR IS NOT A TIME CANDLE.
+    #
+    # It has the same open and the same close as the bar itself,
+    # so its direction is that bar's direction and the verdict is
+    # the bar being compared with itself -- which comes out REAL
+    # UP or REAL DOWN every time and can never say pullback. It
+    # happens on the coarse pairs: a 10,000-print bar can be most
+    # of a quiet 15 minutes, and on the one-minute period it is
+    # the normal case.
+    #
+    # Saying nothing is the honest answer. There is no second
+    # opinion in these rows to have.
+    if here["bars"] <= 1:
+        return {**base, "tf_dir": "",
+                "say": "the bar is the whole period -- nothing to "
+                       "compare it with"}
+    tf_dir = here["dir"]
+    # THE READER'S STATE WHERE THERE IS ONE.
+    #
+    # A caller that passed NOTHING has not read the bar, so the
+    # bar's own close against its open is the most this can
+    # honestly say. A caller that passed `nowhere` HAS read it and
+    # the answer was that the bar is doing nothing -- falling back
+    # to close-against-open there would manufacture a REAL UP out
+    # of a bar the reader beside it is calling GOING NOWHERE.
+    st = str(state or "")
+    if not st:
+        st = way(_n(last.get("o")), _n(last.get("c")))
+    elif st not in ("up", "down", "up_pullback", "down_pullback"):
+        st = ""
+    bar_dir = "up" if st.startswith("up") else "down" if st else ""
 
-    base = {**base, "tf_dir": tf_dir, "bar_dir": bar_dir}
-    if not tf_dir or not bar_dir:
+    base = {**base, "tf_dir": tf_dir, "bar_dir": bar_dir,
+            "bar_state": st}
+    if not tf_dir or not st:
         # NOT A DISAGREEMENT, AN ABSENCE. A bucket one print old
-        # has its close on its open, and calling that NOT THE SAME
-        # would print it at the top of every period.
+        # has its close on its open and a bar going nowhere is
+        # going nowhere; calling either a verdict would print one
+        # at the top of every period.
         return {**base, "say": "nothing to compare yet"}
 
-    if tf_dir == bar_dir:
-        state = BOTH_UP if tf_dir == "up" else BOTH_DOWN
-    else:
-        state = APART
-    return {**base, "state": state, "word": WORDS[state],
-            "say": WORDS[state].lower()}
+    verdict = VERDICTS.get((st, tf_dir))
+    if verdict is None:
+        return {**base, "say": "nothing to compare yet"}
+    return {**base, "state": verdict, "word": WORDS[verdict],
+            "say": WORDS[verdict].lower()}
