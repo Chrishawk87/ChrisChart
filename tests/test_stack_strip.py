@@ -241,6 +241,21 @@ globalThis.__probe = {
     try { drawChart(); } catch (e) { return {error: String(e)}; }
     return {ops: ops};
   },
+  /* A CHECKBOX, through the same save path. NO BACKTICKS. */
+  jnlCheck(id, on) {
+    document.getElementById(id).checked = !!on;
+    let got = '';
+    const real = api;
+    api = (p) => { got = String(p); return Promise.resolve({}); };
+    try { jnlSet(); } finally { api = real; }
+    return got;
+  },
+  /* What a reload puts back into a checkbox. */
+  jnlBox(settings, id) {
+    document.getElementById(id).checked = false;
+    paintJournal({journal: {settings: settings}});
+    return !!document.getElementById(id).checked;
+  },
   jnlQuery(id, value) {
     document.getElementById(id).value = String(value);
     let got = '';

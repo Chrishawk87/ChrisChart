@@ -1421,3 +1421,234 @@ class TestTheWindowAndTheBarsSharePriceScale:
         for ours, theirs in (("o", "last_open"), ("h", "last_high"),
                              ("l", "last_low"), ("c", "last_close")):
             assert float(bar[ours]) == float(cur[theirs]), (ours, bar, cur)
+
+
+class TestTheBlockIsReadFromItsOwnOpen:
+    """Chris: "anchor it to the exact opening price of every new
+    15-minute candle (at :00, :15, :30, and :45), you turn each
+    15-minute block into a self-contained trading window ...
+    something i can turn on and off", and, asked what makes a
+    setup: "just show me the distance -- I'll call the setup"."""
+
+    def test_the_distance_is_from_the_open_in_ticks(self):
+        a = tf.anchored({"o": 6800.0, "h": 6805.0, "l": 6799.0,
+                         "c": 6803.0})
+        assert a["from_open"] == 12.0          # three points up
+        assert a["up"] == 20.0                 # five points up
+        assert a["down"] == 4.0                # one point down
+
+    def test_below_the_open_reads_negative(self):
+        a = tf.anchored({"o": 6800.0, "h": 6800.0, "l": 6795.0,
+                         "c": 6796.0})
+        assert a["from_open"] == -16.0
+        assert a["up"] == 0.0
+        assert a["down"] == 20.0
+
+    def test_the_extremes_never_go_negative(self):
+        """A block that has only gone up reports nothing below the
+        open, not a depth made of the open against itself."""
+        a = tf.anchored({"o": 6800.0, "h": 6810.0, "l": 6800.0,
+                         "c": 6808.0})
+        assert a["down"] == 0.0
+        assert a["up"] == 40.0
+
+    def test_an_inverted_window_reports_no_excursion(self):
+        """`anchored` IS TOTAL. A high under the open cannot come
+        out of a clock window, but this is a public function and
+        the one thing it must never do is report a distance that
+        is negative -- "been -4t above the open" is unreadable,
+        and the clamp is one `max` against it.
+        """
+        a = tf.anchored({"o": 6800.0, "h": 6795.0, "l": 6805.0,
+                         "c": 6800.0})
+        assert a["up"] == 0.0, a
+        assert a["down"] == 0.0, a
+
+    def test_holding_is_the_share_of_the_move_still_held(self):
+        """"moving to or away from" the open, as the two numbers
+        he is already shown, divided."""
+        a = tf.anchored({"o": 6800.0, "h": 6810.0, "l": 6800.0,
+                         "c": 6805.0})
+        assert a["held"] == 0.5                # half of the push back
+        b = tf.anchored({"o": 6800.0, "h": 6810.0, "l": 6800.0,
+                         "c": 6810.0})
+        assert b["held"] == 1.0                # at the high
+
+    def test_it_never_exceeds_one(self):
+        a = tf.anchored({"o": 6800.0, "h": 6802.0, "l": 6800.0,
+                         "c": 6806.0})
+        assert a["held"] == 1.0
+
+    def test_sitting_on_the_open_holds_nothing(self):
+        a = tf.anchored({"o": 6800.0, "h": 6805.0, "l": 6795.0,
+                         "c": 6800.0})
+        assert a["from_open"] == 0.0
+        assert a["held"] is None
+
+    def test_an_empty_window_is_off(self):
+        assert tf.anchored({})["on"] is False
+        assert tf.anchored(None)["on"] is False
+
+    def test_it_calls_no_setup(self):
+        """"just show me the distance -- I'll call the setup". A
+        key here that says take it is the thing he asked for the
+        opposite of."""
+        a = tf.anchored({"o": 6800.0, "h": 6805.0, "l": 6799.0,
+                         "c": 6803.0})
+        for k in ("side", "signal", "setup", "entry", "take",
+                  "trade", "state", "word"):
+            assert k not in a, k
+
+
+class TestTheAnchorSwitch:
+    """"something i can turn on and off"."""
+
+    @staticmethod
+    def _tape(monkeypatch):
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from liqmap.fusedbar import FusedBars
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = {p: ClockWindows(period_s=p)
+                          for p in (60.0, 300.0, 900.0)}
+        tape.clockwin = tape.clockwins[900.0]
+        tape.fusedbars = {(5_000, 2_000): FusedBars(tick_target=400,
+                                                    ofi_target=1)}
+        tick = 250_000_000
+        base = 3_600_000.0
+        # NOT A WHOLE NUMBER OF BARS. Landing exactly on a close
+        # leaves the live bar empty and the reader with nothing to
+        # say, which is a fixture artefact and not a behaviour.
+        for i in range(2130):
+            px = 6800.0 + i * 0.05
+            raw = int(px * 1e9)
+            tape.offer(_Rec(int((base + i * 0.2) * 1e9), raw, 2.0, "B",
+                            raw, raw + tick, 100, 100))
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    def _read(self, client, on):
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900"
+                    f"&tf_anchor={'true' if on else 'false'}", headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": "5000x2000",
+                           "bars": 300}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        return (d.get("journal") or {}).get("chartsay") or {}
+
+    def test_on_it_reports_the_distance(self, client, monkeypatch):
+        self._tape(monkeypatch)
+        cs = self._read(client, True)
+        a = cs.get("anchor") or {}
+        assert a.get("on") is True, cs
+        assert a.get("open"), a
+        assert a.get("from_open") is not None, a
+
+    def test_off_it_reports_nothing(self, client, monkeypatch):
+        self._tape(monkeypatch)
+        cs = self._read(client, False)
+        assert not (cs.get("anchor") or {}).get("on"), cs
+        # AND THE REST OF THE LINE IS UNTOUCHED.
+        assert cs.get("word"), cs
+        assert (cs.get("pair") or {}).get("on") is True, cs
+
+    def test_the_open_it_measures_from_is_the_windows(self, client,
+                                                      monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        cs = self._read(client, True)
+        a = cs["anchor"]
+        assert a["open"] == tape.clockwins[900.0].current.last_open
+
+    def test_it_survives_a_save_of_something_else(self, client,
+                                                  monkeypatch):
+        rt, _tape = self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_anchor=true",
+                    headers=H)
+        client.post("/api/journal/settings?coin=ES&tp_ticks=8", headers=H)
+        assert rt.journal.settings("ES").tf_anchor is True
+
+    def test_the_switch_is_on_the_page_and_saves(self, client, page_js):
+        from tests.test_stack_strip import run_js
+
+        page = client.get("/", headers={"Authorization": "Bearer t0ken"}).text
+        assert 'id="jnlTfAnchor"' in page
+        q = run_js(page_js, "jnlCheck", "jnlTfAnchor", True)
+        assert "tf_anchor=true" in q, q
+        q0 = run_js(page_js, "jnlCheck", "jnlTfAnchor", False)
+        assert "tf_anchor=false" in q0, q0
+
+    def test_it_comes_back_checked_on_a_reload(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        assert run_js(page_js, "jnlBox", {"tf_anchor": True},
+                      "jnlTfAnchor") is True
+        assert run_js(page_js, "jnlBox", {"tf_anchor": False},
+                      "jnlTfAnchor") is False
+
+
+class TestTheBlockLineIsDrawn:
+    """The last reading that was computed and never drawn looked
+    exactly like a feature that does nothing."""
+
+    @staticmethod
+    def _say(anchor):
+        return {"journal": {"chartsay": {
+            "word": "GOING UP", "way": "up", "state": "up",
+            "off": 0.0, "building": True, "say": "going up",
+            "bar_ts": 5.0,
+            "lower": {"per_bar": 1000, "dir": "up"},
+            "lower2": {"per_bar": 2000, "dir": "up"},
+            "pair": {"on": True, "label": "15m", "pair": [5000, 2000],
+                     "tf_dir": "up", "state": "real_up",
+                     "word": "REAL UP"},
+            "anchor": anchor}}}
+
+    def test_the_three_numbers_reach_the_element(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {"on": True, "open": 6800.0, "px": 6803.0,
+             "from_open": 12.0, "up": 20.0, "down": 4.0, "held": 0.6}))
+        assert "+12t" in out, out
+        assert "+20t" in out, out
+        assert "4t" in out, out
+        assert "6800.00" in out, out
+        assert "60%" in out, out
+        # THE HEADLINE SURVIVES IT.
+        assert "GOING UP" in out and "REAL UP" in out
+
+    def test_a_negative_distance_reads_negative(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {"on": True, "open": 6800.0, "px": 6796.0,
+             "from_open": -16.0, "up": 0.0, "down": 20.0,
+             "held": 0.8}))
+        assert "-16t" in out or "−16t" in out, out
+
+    def test_off_draws_nothing(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say({"on": False}))
+        assert "from the" not in out, out
+        assert "GOING UP" in out
+
+    def test_no_holding_figure_when_there_is_none(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {"on": True, "open": 6800.0, "px": 6800.0,
+             "from_open": 0.0, "up": 20.0, "down": 20.0,
+             "held": None}))
+        assert "holding" not in out, out

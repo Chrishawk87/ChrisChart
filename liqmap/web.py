@@ -5925,6 +5925,7 @@ def create_app() -> FastAPI:
                              say_tick_bar: int | None = None,
                              say_tick_bar_2: int | None = None,
                              tf_overlay_s: int | None = None,
+                             tf_anchor: bool | None = None,
                              foot_s: int | None = None,
                              fused_auto_s: int | None = None,
                              fused_bounce_on: bool | None = None,
@@ -6010,6 +6011,8 @@ def create_app() -> FastAPI:
                 tf_overlay_s=(
                     int(getattr(cur, "tf_overlay_s", 0) or 0)
                     if tf_overlay_s is None else int(tf_overlay_s)),
+                tf_anchor=(bool(getattr(cur, "tf_anchor", False))
+                           if tf_anchor is None else bool(tf_anchor)),
                 # ZERO IS A SETTING -- the raw tick bar body --
                 # so `or` is wrong on this line in a way that
                 # would make the dial appear dead at its
@@ -7119,6 +7122,7 @@ def create_app() -> FastAPI:
                                   "way": "", "off": 0.0, "bar_ts": 0.0,
                                   "building": False, "lower": {},
                                   "lower2": {}, "pair": {},
+                                  "anchor": {},
                                   "why": f"{type(exc).__name__}: {exc}"}}
 
         # AND AT THE TOP LEVEL AS WELL, THE SAME OBJECT.
@@ -8545,6 +8549,7 @@ def create_app() -> FastAPI:
             # this verdict sits beside -- so the two cannot end up
             # describing different candles.
             pair_ = {}
+            anchor_ = {}
             try:
                 from . import tfoverlay as _tfo
 
@@ -8574,6 +8579,19 @@ def create_app() -> FastAPI:
                     tf_dir=(win.get("dir", "") if win else None))
                 if win:
                     pair_["tf_bar"] = win
+                    # EACH BLOCK FROM ITS OWN OPEN, behind its
+                    # own switch. The window IS the block, so
+                    # there is no boundary here to reset at and
+                    # none to miss.
+                    #
+                    # A SIBLING OF `pair`, NOT A FIELD INSIDE IT.
+                    # It has its own switch and its own line on
+                    # the screen, and the painter reads the top
+                    # level -- filed one level down it was
+                    # computed, shipped, and invisible, which is
+                    # the exact shape of the last bug here.
+                    if bool(getattr(s_, "tf_anchor", False)):
+                        anchor_ = _tfo.anchored(win)
                 pair_.pop("buckets", None)
                 pair_["pair"] = [int(pair[0]), int(pair[1])]
             except Exception as exc:                    # noqa: BLE001
@@ -8583,11 +8601,12 @@ def create_app() -> FastAPI:
                     "lower": _say_lower(rt_, s_),
                     "lower2": _say_lower(rt_, s_, "say_tick_bar_2",
                                          2000),
-                    "pair": pair_}
+                    "pair": pair_, "anchor": anchor_}
         except Exception as exc:                        # noqa: BLE001
             return {"say": "", "word": "", "state": "", "way": "",
                     "off": 0.0, "bar_ts": 0.0, "building": False,
                     "lower": {}, "lower2": {}, "pair": {},
+                    "anchor": {},
                     "why": f"{type(exc).__name__}: {exc}"}
 
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
@@ -13082,6 +13101,19 @@ has to be running before the gate stops refusing.">spike
           <option value="300">5m</option>
           <option value="900">15m</option>
         </select></label>
+      <!-- EACH BLOCK READ FROM ITS OWN OPEN. Chris: "anchor it to
+           the exact opening price of every new 15-minute candle
+           (at :00, :15, :30, and :45) ... something i can turn on
+           and off". Its own switch: the overlay draws the candle,
+           this measures from it, and he may want either without
+           the other. -->
+      <label class="thin" title="where price is against this
+             block&apos;s opening price, and the furthest it has been
+             each way since"
+        style="display:inline-block;vertical-align:middle;
+               margin:0 0 4px 8px;cursor:pointer"
+        ><input type="checkbox" id="jnlTfAnchor" onchange="jnlSet()"
+          style="margin-right:4px">anchor</label>
       <!-- THE CHIRP, ON A NEW CANDLE. Chris: "it doesnt chirp or
            alert when a new candle is formed at all". ON by
            default, because he asked for it; a switch, because an
@@ -18579,6 +18611,8 @@ async function jnlSet() {
     /* ZERO IS THE OFF POSITION, so no || on this line -- it
        would make the switch impossible to turn off. */
     tf_overlay_s: $('jnlTfOver') ? $('jnlTfOver').value : 0,
+    tf_anchor: ($('jnlTfAnchor') && $('jnlTfAnchor').checked)
+      ? 'true' : 'false',
     fused_bounce_band: $('jnlBounceBand')
       ? $('jnlBounceBand').value : 12,
     foot_s: $('jnlFootS') ? $('jnlFootS').value : 0,
@@ -20840,6 +20874,7 @@ function paintJournal(d) {
        time the overlay is off. */
     if (S.tf_overlay_s !== undefined && S.tf_overlay_s !== null)
       set('jnlTfOver', String(Math.round(S.tf_overlay_s)));
+    if ($('jnlTfAnchor')) $('jnlTfAnchor').checked = !!S.tf_anchor;
     /* THE DROPDOWN FOLLOWS THE SAVED SIZE. Without this the
        control reads 1,000T after every reload while the line
        beside it reads whatever was actually saved -- which is
@@ -21256,6 +21291,44 @@ function paintChartSay(d) {
       + '</span>'
     : '';
   const lower = cell(c.lower) + cell(c.lower2) + pairCell;
+
+  /* THE BLOCK, MEASURED FROM ITS OWN OPEN.
+
+     Chris: "anchor it to the exact opening price of every new
+     15-minute candle ... just show me the distance -- I'll call
+     the setup".
+
+     SO IT CALLS NOTHING. Three numbers and no verdict: where
+     price is against the open, and the furthest it has been each
+     way since. A fourth saying "take it" is what he asked for the
+     opposite of.
+
+     ITS OWN LINE. Run onto the headline it would read as one
+     sentence about the bar, and these are about the block. */
+  const A = c.anchor || {};
+  const sgn = (n) => (Number(n) > 0 ? '+' : '') + Number(n).toFixed(0);
+  const anchorLine = A.on
+    ? '<div class="thin" style="margin-top:5px;line-height:1.6">'
+      + '<span style="opacity:.65">from the '
+      + esc((c.pair || {}).label || '') + ' open</span> '
+      + '<b class="' + (Number(A.from_open) > 0 ? 'long'
+          : Number(A.from_open) < 0 ? 'short' : '') + '">'
+      + sgn(A.from_open) + 't</b>'
+      + '<span style="opacity:.65"> &middot; been </span>'
+      + '<b class="long">+' + Number(A.up).toFixed(0) + 't</b>'
+      + '<span style="opacity:.65"> / </span>'
+      + '<b class="short">&minus;' + Number(A.down).toFixed(0) + 't</b>'
+      /* HOW MUCH OF IT IS STILL HELD. The same two numbers
+         divided -- not a new reading, and it is the whole of
+         "moving to or away from" the open. */
+      + (A.held === null || A.held === undefined
+          ? ''
+          : '<span style="opacity:.65"> &middot; holding </span>'
+            + '<b>' + Math.round(Number(A.held) * 100) + '%</b>')
+      + '<span class="thin" style="opacity:.55"> &middot; open '
+      + Number(A.open).toFixed(2) + '</span>'
+      + '</div>'
+    : '';
   el.innerHTML =
       '<b class="' + cls + '"' + (back ? ' style="opacity:.75"' : '')
     + '>' + esc(c.word) + '</b>'
@@ -21264,7 +21337,8 @@ function paintChartSay(d) {
           + ' ticks off its ' + (c.way === 'up' ? 'high' : 'low')
           + '</span>'
         : '')
-    + lower;
+    + lower
+    + anchorLine;
 }
 
 function paintCascade(d) {

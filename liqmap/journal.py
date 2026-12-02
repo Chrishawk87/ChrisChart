@@ -231,6 +231,13 @@ class Settings:
     # choice and two controls for it is one more thing to get
     # out of step.
     tf_overlay_s: int = 0
+    # EACH TIMEFRAME BLOCK READ FROM ITS OWN OPENING PRICE.
+    # Chris: "anchor it to the exact opening price of every new
+    # 15-minute candle (at :00, :15, :30, and :45), you turn
+    # each 15-minute block into a self-contained trading
+    # window". Its own switch, because it is a second reading
+    # and not a second way of drawing the first.
+    tf_anchor: bool = False
     foot_s: int = 0
     fused_auto_s: int = 0
     fused_bounce_on: bool = False
@@ -270,6 +277,7 @@ class Settings:
                 "say_tick_bar": int(self.say_tick_bar),
                 "say_tick_bar_2": int(self.say_tick_bar_2),
                 "tf_overlay_s": int(self.tf_overlay_s),
+                "tf_anchor": bool(self.tf_anchor),
                 "foot_s": int(self.foot_s),
                 "fused_auto_s": int(self.fused_auto_s),
                 "fused_bounce_on": bool(self.fused_bounce_on),
@@ -596,6 +604,7 @@ _ADDED_SETTINGS = (
     ("say_tick_bar", "INTEGER NOT NULL DEFAULT 1000"),
     ("say_tick_bar_2", "INTEGER NOT NULL DEFAULT 2000"),
     ("tf_overlay_s", "INTEGER NOT NULL DEFAULT 0"),
+    ("tf_anchor", "INTEGER NOT NULL DEFAULT 0"),
     ("foot_s", "INTEGER NOT NULL DEFAULT 0"),
     ("fused_auto_s", "INTEGER NOT NULL DEFAULT 0"),
     ("fused_bounce_on", "INTEGER NOT NULL DEFAULT 0"),
@@ -682,6 +691,7 @@ class Journal(ThreadedDB):
                         say_tick_bar_2=int(
                             r["say_tick_bar_2"] or 2000),
                         tf_overlay_s=int(r["tf_overlay_s"] or 0),
+                        tf_anchor=bool(r["tf_anchor"]),
                         foot_s=int(r["foot_s"] or 0),
                         fused_auto_s=int(r["fused_auto_s"] or 0),
                         fused_bounce_on=bool(r["fused_bounce_on"]),
@@ -700,10 +710,10 @@ class Journal(ThreadedDB):
                 "  fused_bounce_band,"
                 "  fused_ofi_band, fused_src, fused_ofi_bar,"
                 "  fused_tick_bar, say_tick_bar, say_tick_bar_2,"
-                "  tf_overlay_s,"
+                "  tf_overlay_s, tf_anchor,"
                 "  foot_s, fused_auto_s, fused_bounce_on,"
                 "  fused_bar_exit, fused_settle_exit, strategy)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(coin) DO UPDATE SET"
                 " auto=excluded.auto, tp_on=excluded.tp_on,"
                 " sl_on=excluded.sl_on, tp_ticks=excluded.tp_ticks,"
@@ -726,6 +736,7 @@ class Journal(ThreadedDB):
                 " say_tick_bar=excluded.say_tick_bar,"
                 " say_tick_bar_2=excluded.say_tick_bar_2,"
                 " tf_overlay_s=excluded.tf_overlay_s,"
+                " tf_anchor=excluded.tf_anchor,"
                 " foot_s=excluded.foot_s,"
                 " fused_auto_s=excluded.fused_auto_s,"
                 " fused_bounce_on=excluded.fused_bounce_on,"
@@ -791,6 +802,7 @@ class Journal(ThreadedDB):
                  # rest of the engine has no name for.
                  (int(s.tf_overlay_s)
                   if int(s.tf_overlay_s or 0) in TF_SECONDS else 0),
+                 int(bool(s.tf_anchor)),
                  _snap_auto(s.foot_s),
                  _snap_auto(s.fused_auto_s),
                  int(bool(s.fused_bounce_on)),

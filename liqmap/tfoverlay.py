@@ -254,6 +254,62 @@ def _state_of(last_row: dict, state: str) -> str:
     return st
 
 
+# The tick on ES. Distances are read in ticks because that is
+# what he sizes and stops in -- points would need converting in
+# his head every time he looked at the line.
+TICK = 0.25
+
+
+def anchored(win: dict | None, tick: float = TICK) -> dict:
+    """Where price is against the block's own opening price.
+
+    Chris: "anchor it to the exact opening price of every new
+    15-minute candle (at :00, :15, :30, and :45), you turn each
+    15-minute block into a self-contained trading window ... just
+    show me the distance -- I'll call the setup".
+
+    SO IT CALLS NOTHING. There is no trigger here and no verdict:
+    where price is now against the open, and the furthest it has
+    been each way since the open. He reads the setup off those
+    three numbers; inventing a fourth that says "take it" is the
+    thing he asked for the opposite of.
+
+    IT RESETS BY ITSELF. The window it reads IS the block -- a new
+    one opens at :00, :15, :30 and :45 and these numbers are taken
+    from whichever is current, so there is nothing to reset and no
+    boundary for a reset to be missed at.
+    """
+    w = win or {}
+    o = float(w.get("o") or 0.0)
+    c = float(w.get("c") or 0.0)
+    h = float(w.get("h") or 0.0)
+    lo = float(w.get("l") or 0.0)
+    t = float(tick) or TICK
+    if o <= 0 or c <= 0:
+        return {"on": False}
+    # THE EXTREMES ARE CLAMPED TO THE OPEN, so a block that has
+    # only gone up reports nothing below it rather than a negative
+    # depth made of the open against itself.
+    up = max(0.0, (h - o) / t) if h > 0 else 0.0
+    dn = max(0.0, (o - lo) / t) if lo > 0 else 0.0
+    return {"on": True, "open": o, "px": c,
+            "from_open": round((c - o) / t, 1),
+            "up": round(up, 1), "down": round(dn, 1),
+            # HOW MUCH OF THE EXCURSION IS STILL HELD, on whichever
+            # side price is. It is the same two numbers he is
+            # already being shown, divided -- not a new reading,
+            # and it is what "moving to or away from" is.
+            "held": _held((c - o) / t, up, dn)}
+
+
+def _held(from_open: float, up: float, dn: float) -> float | None:
+    """The share of the move from the open still held, 0 to 1."""
+    far = up if from_open > 0 else dn if from_open < 0 else 0.0
+    if far <= 0:
+        return None
+    return round(min(1.0, abs(from_open) / far), 2)
+
+
 def verdict(state: str, tf_dir: str) -> str:
     """The table, for one count series against the time candle.
 
