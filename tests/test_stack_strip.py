@@ -201,6 +201,17 @@ globalThis.__probe = {
     }
     return out;
   },
+  /* WHERE THE DRAWN WINDOW STARTS in the full bar list. The
+     overlay's buckets carry indices against the full list, so
+     this number is what keeps them under the right candles when
+     you scroll back. NO BACKTICKS IN HERE. */
+  sliceStart(n, count, offset) {
+    chartData = {bars: Array.from({length: n}, (_, i) => (
+      {ts: i * 60, o: 10, h: 11, l: 9, c: 10.5, v: 1}))};
+    chartView = {count: count, offset: offset, scale: 1, shift: 0};
+    const s = chartSlice();
+    return {start: s.start, drawn: s.bars.length, offset: s.offset};
+  },
   jnlQuery(id, value) {
     document.getElementById(id).value = String(value);
     let got = '';

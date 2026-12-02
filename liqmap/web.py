@@ -5255,6 +5255,35 @@ def create_app() -> FastAPI:
         # Checked before the tick form and before the clock path, and
         # like both of them it returns None for anything that is not
         # its own shape, so nothing else changes by adding it.
+        # ---- THE TIME CANDLE LAID OVER THIS CHART -------------------
+        #
+        # Chris: "what if we took a timeframe chart and hyper
+        # imposed the chart on the tick chart ... it will
+        # automatically line up with the tick candle".
+        #
+        # BUILT OUT OF THE ROWS BEING RETURNED, which is the whole
+        # of the alignment: a time candle assembled from the bars
+        # on the screen cannot begin or end anywhere except on one
+        # of their edges, so there is no arrangement in which it
+        # drifts. The alternative -- reading the 15-minute candle
+        # out of the store -- is a second measurement of the same
+        # market, and three of those have ended up saying
+        # something the chart underneath them did not.
+        def _tf_over(rows_):
+            try:
+                from . import tfoverlay as _tfo
+
+                s_ = rt.journal.settings(coin)
+                p_ = int(getattr(s_, "tf_overlay_s", 0) or 0)
+                if p_ <= 0:
+                    return None
+                return {"period_s": p_, "label": _tfo.label(p_),
+                        "buckets": _tfo.buckets(rows_, p_)}
+            except Exception:                           # noqa: BLE001
+                # AN OVERLAY THAT CAN TAKE THE CHART DOWN is worse
+                # than no overlay. The candles are the point.
+                return None
+
         from . import fusedbar as _fb
         _pair = _fb.parse_interval(interval)
         if _pair is not None:
@@ -5324,6 +5353,7 @@ def create_app() -> FastAPI:
             return {
                 **out, "interval": _fb.label(*_pair), "source": "fused",
                 "bars": rows,
+                "tf_overlay": _tf_over(rows),
                 # Blank for the same reason the tick series is: the
                 # agent's trades are stamped against a TIME bar, so
                 # drawing them here would place each on whichever
@@ -5387,6 +5417,7 @@ def create_app() -> FastAPI:
             return {
                 **out, "interval": _tb.label(_per), "source": "tick",
                 "bars": rows,
+                "tf_overlay": _tf_over(rows),
                 # Empty, and empty on purpose. The agent's own trades
                 # are recorded against a TIME bar's timestamp, so
                 # drawing them here would put each one on whichever
@@ -5869,6 +5900,7 @@ def create_app() -> FastAPI:
                              fused_tick_bar: int | None = None,
                              say_tick_bar: int | None = None,
                              say_tick_bar_2: int | None = None,
+                             tf_overlay_s: int | None = None,
                              foot_s: int | None = None,
                              fused_auto_s: int | None = None,
                              fused_bounce_on: bool | None = None,
@@ -5948,6 +5980,12 @@ def create_app() -> FastAPI:
                 say_tick_bar_2=(
                     int(getattr(cur, "say_tick_bar_2", 2000) or 2000)
                     if say_tick_bar_2 is None else int(say_tick_bar_2)),
+                # ZERO IS THE OFF POSITION, so no `or` on this
+                # line -- it would make the switch impossible
+                # to turn off.
+                tf_overlay_s=(
+                    int(getattr(cur, "tf_overlay_s", 0) or 0)
+                    if tf_overlay_s is None else int(tf_overlay_s)),
                 # ZERO IS A SETTING -- the raw tick bar body --
                 # so `or` is wrong on this line in a way that
                 # would make the dial appear dead at its
@@ -7056,7 +7094,7 @@ def create_app() -> FastAPI:
                                   "say": "", "word": "", "state": "",
                                   "way": "", "off": 0.0, "bar_ts": 0.0,
                                   "building": False, "lower": {},
-                                  "lower2": {},
+                                  "lower2": {}, "pair": {},
                                   "why": f"{type(exc).__name__}: {exc}"}}
 
         # AND AT THE TOP LEVEL AS WELL, THE SAME OBJECT.
@@ -8365,14 +8403,37 @@ def create_app() -> FastAPI:
             # another tick dropdown on side of the one thats
             # there". Each has its own guard, so neither can
             # take the other -- or the candle reading -- down.
+            # THE TIME CANDLE AGAINST THE BAR ON THE CHART.
+            #
+            # Chris: "then the reader can read them together whats
+            # happening when they are not the same itll say not
+            # the same but when they are itll say both up or both
+            # down thats all".
+            #
+            # THE SAME ROWS THE CHART DREW and the same rows the
+            # sentence above was read from, so all three are one
+            # object. Its own guard, like the two cells beside it:
+            # a reading added to this line must not be able to
+            # take the line down.
+            pair_ = {}
+            try:
+                from . import tfoverlay as _tfo
+
+                pair_ = _tfo.read(
+                    rows, int(getattr(s_, "tf_overlay_s", 0) or 0))
+                pair_.pop("buckets", None)
+            except Exception as exc:                    # noqa: BLE001
+                pair_ = {"on": False, "word": "",
+                         "why": f"{type(exc).__name__}: {exc}"}
             return {**out_,
                     "lower": _say_lower(rt_, s_),
                     "lower2": _say_lower(rt_, s_, "say_tick_bar_2",
-                                         2000)}
+                                         2000),
+                    "pair": pair_}
         except Exception as exc:                        # noqa: BLE001
             return {"say": "", "word": "", "state": "", "way": "",
                     "off": 0.0, "bar_ts": 0.0, "building": False,
-                    "lower": {}, "lower2": {},
+                    "lower": {}, "lower2": {}, "pair": {},
                     "why": f"{type(exc).__name__}: {exc}"}
 
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
@@ -12850,6 +12911,22 @@ has to be running before the gate stops refusing.">spike
           <option value="8000">8,000T</option>
           <option value="9000">9,000T</option>
           <option value="10000">10,000T</option>
+        </select></label>
+      <!-- THE TIME CANDLE OVER THE CHART. Chris: "what if we
+           took a timeframe chart and hyper imposed the chart on
+           the tick chart ... it can be a feature i turn on and
+           off". ONE CONTROL, because "off" and "which one" are
+           a single choice and two controls for it is one more
+           pair to get out of step. -->
+      <label class="thin"
+        style="display:inline-block;vertical-align:middle;
+               margin:0 0 4px 10px">overlay
+        <select id="jnlTfOver" onchange="jnlSet()"
+          style="margin:0 4px">
+          <option value="0" selected>off</option>
+          <option value="60">1m</option>
+          <option value="300">5m</option>
+          <option value="900">15m</option>
         </select></label>
       <!-- THE CHIRP, ON A NEW CANDLE. Chris: "it doesnt chirp or
            alert when a new candle is formed at all". ON by
@@ -18345,6 +18422,9 @@ async function jnlSet() {
     say_tick_bar: $('jnlSayTick') ? $('jnlSayTick').value : 1000,
     say_tick_bar_2: $('jnlSayTick2')
       ? $('jnlSayTick2').value : 2000,
+    /* ZERO IS THE OFF POSITION, so no || on this line -- it
+       would make the switch impossible to turn off. */
+    tf_overlay_s: $('jnlTfOver') ? $('jnlTfOver').value : 0,
     fused_bounce_band: $('jnlBounceBand')
       ? $('jnlBounceBand').value : 12,
     foot_s: $('jnlFootS') ? $('jnlFootS').value : 0,
@@ -20600,6 +20680,12 @@ function paintJournal(d) {
     if (S.say_tick_bar) set('jnlSayTick', String(S.say_tick_bar));
     if (S.say_tick_bar_2)
       set('jnlSayTick2', String(S.say_tick_bar_2));
+    /* AND ZERO HAS TO PAINT BACK TOO, so this tests for
+       undefined rather than for truth -- `if (S.tf_overlay_s)`
+       leaves the control reading whatever it last showed every
+       time the overlay is off. */
+    if (S.tf_overlay_s !== undefined && S.tf_overlay_s !== null)
+      set('jnlTfOver', String(Math.round(S.tf_overlay_s)));
     /* THE DROPDOWN FOLLOWS THE SAVED SIZE. Without this the
        control reads 1,000T after every reload while the line
        beside it reads whatever was actually saved -- which is
@@ -22338,8 +22424,15 @@ function chartSlice() {
   const off = Math.max(minOff, Math.min(chartView.offset, maxOff));
   chartView.offset = off;
   const endIdx = n - off;
-  return {bars: all.slice(Math.max(0, endIdx - count), Math.max(0, endIdx)),
-          all, count, offset: off, maxOff, minOff, atRight: off <= 0};
+  const start = Math.max(0, endIdx - count);
+  /* `start` IS WHAT MAKES A SERVER-SIDE INDEX USABLE HERE. The
+     overlay's buckets carry indices into the FULL bar list; this
+     is the only place that knows how much of it was cut off the
+     left, and recomputing it at the call site is how the two
+     drift apart. */
+  return {bars: all.slice(start, Math.max(0, endIdx)),
+          all, count, offset: off, maxOff, minOff, start,
+          atRight: off <= 0};
 }
 
 /* Decimals from the size of the number, so a $4,275 gold print and a
@@ -22890,6 +22983,75 @@ function drawChart() {
     g.moveTo(chartDraft.x1, chartDraft.y1);
     g.lineTo(chartDraft.x2, chartDraft.y2);
     g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+  }
+
+  /* ---- the time candle, UNDER the bars it was built from ------------
+
+     Chris: "what if we took a timeframe chart and hyper imposed the
+     chart on the tick chart ... it will automatically line up with
+     the tick candle".
+
+     IT IS DRAWN FIRST so the count bars sit on top of it. The point
+     of the overlay is the frame around them, not a candle competing
+     with them for the eye -- an outline and a wash, never a filled
+     body, because two filled bodies at the same x read as two
+     instruments.
+
+     AND IT SPANS THE BARS IT WAS MADE OF. `i0`/`i1` are indices into
+     the very list being drawn here, so the edges land on bar edges
+     by construction rather than by a timestamp lookup that can be
+     off by one. */
+
+  const over = chartData && chartData.tf_overlay;
+  if (over && over.buckets && over.buckets.length) {
+    const last = bars.length - 1;
+    for (const k of over.buckets) {
+      /* THE INDICES ARRIVE AGAINST THE FULL LIST and the chart is
+         drawing a window into it, so they are shifted by where
+         that window starts. Without this the overlay slides
+         sideways the moment you scroll back. */
+      const i0 = Number(k.i0) - s.start, i1 = Number(k.i1) - s.start;
+      if (i1 < 0 || i0 > last) continue;
+      const xa = xOf(Math.max(i0, 0)) - bw / 2;
+      const xb = xOf(Math.min(i1, last)) + bw / 2;
+      const w = Math.max(2, xb - xa);
+      const c = k.dir === 'up' ? up : k.dir === 'down' ? down : dim;
+      /* THE PARTIAL ONE IS DRAWN FAINTLY. The chart holds a few
+         hundred bars, so most of whatever period the first of them
+         falls in happened before this window -- its open is not the
+         period's open and the candle would be a lie at full
+         strength. */
+      const faint = k.partial ? 0.35 : 1;
+      const yh = y(k.h), yl = y(k.l);
+      g.globalAlpha = 0.05 * faint;
+      g.fillStyle = c;
+      g.fillRect(Math.round(xa), Math.round(yh),
+                 Math.round(w), Math.max(1, Math.round(yl - yh)));
+      /* THE BODY AS AN OUTLINE. Open and close are the two edges
+         that matter and they are the two a filled rect would hide
+         the bars behind. */
+      const yo = y(k.o), yc = y(k.c);
+      g.globalAlpha = 0.5 * faint;
+      g.strokeStyle = c; g.lineWidth = 1;
+      g.strokeRect(Math.round(xa) + 0.5, Math.round(Math.min(yo, yc)) + 0.5,
+                   Math.round(w) - 1,
+                   Math.max(1, Math.round(Math.abs(yc - yo))));
+      /* THE BOUNDARY ITSELF, which is the line he is watching for:
+         where one period ended and the next opened.
+
+         NEUTRAL, NOT THE PERIOD'S COLOUR. A full-height coloured
+         rule at every boundary competes with the candles it is
+         drawn behind, and the direction is already carried twice
+         over by the wash and the body outline. Structure is
+         structure; it recedes. */
+      g.strokeStyle = dim;
+      g.globalAlpha = 0.3 * faint;
+      g.beginPath();
+      g.moveTo(Math.round(xa) + 0.5, CH_PAD.t);
+      g.lineTo(Math.round(xa) + 0.5, CH_PAD.t + plotH);
+      g.stroke();
+    }
+    g.globalAlpha = 1; g.lineWidth = 1;
   }
 
   /* ---- candles ------------------------------------------------------ */

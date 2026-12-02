@@ -633,8 +633,12 @@ class TestTheFourthSignalIsActuallyThere:
 
     def test_the_page_draws_the_read(self):
         src = (ROOT / "liqmap" / "web.py").read_text()
+        # THE WHOLE PAINTER, NOT ITS FIRST 7,000 CHARACTERS. A
+        # fixed window fails the next time anything is added near
+        # the top of the function while its own claim is still
+        # true -- which it has now done twice in this file.
         i = src.index("function paintJournal(")
-        blk = src[i:i + 7000]
+        blk = src[i:src.index("\nfunction ", i + 10)]
         assert "J.read" in blk
         assert "no OFI bar forming" in blk
 

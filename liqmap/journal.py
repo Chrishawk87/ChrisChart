@@ -224,6 +224,13 @@ class Settings:
     # A different default, because two readers showing the
     # same size is one reader drawn twice.
     say_tick_bar_2: int = 2000
+    # THE TIME CANDLE LAID OVER THE CHART, in seconds. 0 is
+    # off, which is the switch Chris asked for -- "it can be a
+    # feature i turn on and off" -- and the same control picks
+    # the timeframe, because "off" and "which one" are one
+    # choice and two controls for it is one more thing to get
+    # out of step.
+    tf_overlay_s: int = 0
     foot_s: int = 0
     fused_auto_s: int = 0
     fused_bounce_on: bool = False
@@ -262,6 +269,7 @@ class Settings:
                 "fused_tick_bar": int(self.fused_tick_bar),
                 "say_tick_bar": int(self.say_tick_bar),
                 "say_tick_bar_2": int(self.say_tick_bar_2),
+                "tf_overlay_s": int(self.tf_overlay_s),
                 "foot_s": int(self.foot_s),
                 "fused_auto_s": int(self.fused_auto_s),
                 "fused_bounce_on": bool(self.fused_bounce_on),
@@ -587,6 +595,7 @@ _ADDED_SETTINGS = (
     ("fused_tick_bar", "INTEGER NOT NULL DEFAULT 1000"),
     ("say_tick_bar", "INTEGER NOT NULL DEFAULT 1000"),
     ("say_tick_bar_2", "INTEGER NOT NULL DEFAULT 2000"),
+    ("tf_overlay_s", "INTEGER NOT NULL DEFAULT 0"),
     ("foot_s", "INTEGER NOT NULL DEFAULT 0"),
     ("fused_auto_s", "INTEGER NOT NULL DEFAULT 0"),
     ("fused_bounce_on", "INTEGER NOT NULL DEFAULT 0"),
@@ -672,6 +681,7 @@ class Journal(ThreadedDB):
                         say_tick_bar=int(r["say_tick_bar"] or 1000),
                         say_tick_bar_2=int(
                             r["say_tick_bar_2"] or 2000),
+                        tf_overlay_s=int(r["tf_overlay_s"] or 0),
                         foot_s=int(r["foot_s"] or 0),
                         fused_auto_s=int(r["fused_auto_s"] or 0),
                         fused_bounce_on=bool(r["fused_bounce_on"]),
@@ -690,9 +700,10 @@ class Journal(ThreadedDB):
                 "  fused_bounce_band,"
                 "  fused_ofi_band, fused_src, fused_ofi_bar,"
                 "  fused_tick_bar, say_tick_bar, say_tick_bar_2,"
+                "  tf_overlay_s,"
                 "  foot_s, fused_auto_s, fused_bounce_on,"
                 "  fused_bar_exit, fused_settle_exit, strategy)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(coin) DO UPDATE SET"
                 " auto=excluded.auto, tp_on=excluded.tp_on,"
                 " sl_on=excluded.sl_on, tp_ticks=excluded.tp_ticks,"
@@ -714,6 +725,7 @@ class Journal(ThreadedDB):
                 " fused_tick_bar=excluded.fused_tick_bar,"
                 " say_tick_bar=excluded.say_tick_bar,"
                 " say_tick_bar_2=excluded.say_tick_bar_2,"
+                " tf_overlay_s=excluded.tf_overlay_s,"
                 " foot_s=excluded.foot_s,"
                 " fused_auto_s=excluded.fused_auto_s,"
                 " fused_bounce_on=excluded.fused_bounce_on,"
@@ -774,6 +786,11 @@ class Journal(ThreadedDB):
                  _snap_tick_bar(s.fused_tick_bar),
                  _snap_tick_bar(s.say_tick_bar),
                  _snap_tick_bar(s.say_tick_bar_2),
+                 # OFF, OR ONE OF THE PERIODS THAT EXIST.
+                 # Anything else would draw a time candle the
+                 # rest of the engine has no name for.
+                 (int(s.tf_overlay_s)
+                  if int(s.tf_overlay_s or 0) in TF_SECONDS else 0),
                  _snap_auto(s.foot_s),
                  _snap_auto(s.fused_auto_s),
                  int(bool(s.fused_bounce_on)),
