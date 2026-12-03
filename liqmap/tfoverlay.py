@@ -71,6 +71,8 @@ said watch only. Nothing here is read by the rule.
 
 from __future__ import annotations
 
+import time as _time
+
 # The periods the selector offers, in seconds. These are the
 # timeframes the rest of the engine already speaks in -- see
 # `journal.TF_SECONDS` -- so a reading taken here and a row
@@ -260,7 +262,8 @@ def _state_of(last_row: dict, state: str) -> str:
 TICK = 0.25
 
 
-def anchored(win: dict | None, tick: float = TICK) -> dict:
+def anchored(win: dict | None, tick: float = TICK,
+             now: float | None = None) -> dict:
     """Where price is against the block's own opening price.
 
     Chris: "anchor it to the exact opening price of every new
@@ -292,14 +295,71 @@ def anchored(win: dict | None, tick: float = TICK) -> dict:
     # depth made of the open against itself.
     up = max(0.0, (h - o) / t) if h > 0 else 0.0
     dn = max(0.0, (o - lo) / t) if lo > 0 else 0.0
+    # ---- HOW FAR THROUGH THE BLOCK -------------------------------
+    #
+    # Nothing on the page said where in the fifteen minutes he was.
+    # With eleven minutes left a ten-tick target is a different
+    # proposition from the same target with ninety seconds, and he
+    # takes one trade per block -- so this is a fact the decision
+    # needs and did not have.
+    #
+    # THE WALL CLOCK, NOT THE TAPE'S LAST PRINT. The boundaries are
+    # :00, :15, :30 and :45 on a clock, and a countdown driven off
+    # the last print would stop counting down whenever the tape went
+    # quiet -- which is exactly when someone would be staring at it.
+    per = float(win.get("period_s") or 0.0)
+    start = float(win.get("start_ts") or 0.0)
+    left = elapsed = None
+    pct = None
+    if per > 0 and start > 0:
+        n = float(now if now is not None else _time.time())
+        elapsed = max(0.0, min(per, n - start))
+        left = max(0.0, per - elapsed)
+        pct = round(elapsed / per, 3)
+
+    # ---- WHO PAID FOR THE MOVE -----------------------------------
+    #
+    # Twelve ticks off the open on positive delta is being bought.
+    # Twelve ticks off the open on NEGATIVE delta is the same
+    # distance with sellers hitting into it -- the shape that
+    # fails. Both read identically without this.
+    delta = float(win.get("delta") or 0.0)
+    unknown = float(win.get("unknown") or 0.0)
+    sized = abs(float(win.get("buy") or 0.0)) + abs(
+        float(win.get("sell") or 0.0)) + unknown
+
     return {"on": True, "open": o, "px": c,
             "from_open": round((c - o) / t, 1),
             "up": round(up, 1), "down": round(dn, 1),
+            "left": None if left is None else round(left, 1),
+            "elapsed": None if elapsed is None else round(elapsed, 1),
+            "pct": pct,
+            "delta": round(delta, 1),
+            # WITH THE MOVE OR AGAINST IT. The sign of the delta
+            # against the sign of the distance -- one word rather
+            # than two numbers to compare in your head.
+            "paid": _paid((c - o) / t, delta),
+            # THE SHARE WITH NO SIDE ON IT, so a tape that cannot
+            # attribute its prints cannot quietly read as balanced.
+            "unknown": (round(unknown / sized, 3) if sized > 0 else 0.0),
             # HOW MUCH OF THE EXCURSION IS STILL HELD, on whichever
             # side price is. It is the same two numbers he is
             # already being shown, divided -- not a new reading,
             # and it is what "moving to or away from" is.
             "held": _held((c - o) / t, up, dn)}
+
+
+def _paid(from_open: float, delta: float) -> str:
+    """Is the move from the open being paid for, or absorbed?
+
+    `with` -- price and the aggressors point the same way.
+    `against` -- they do not, which is the absorbed shape.
+    Blank where either has nothing to say, because "against" on a
+    bar sitting on its open is a warning about nothing.
+    """
+    if not from_open or not delta:
+        return ""
+    return "with" if (from_open > 0) == (delta > 0) else "against"
 
 
 def _held(from_open: float, up: float, dn: float) -> float | None:

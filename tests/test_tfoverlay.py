@@ -1652,3 +1652,276 @@ class TestTheBlockLineIsDrawn:
              "from_open": 0.0, "up": 20.0, "down": 20.0,
              "held": None}))
         assert "holding" not in out, out
+
+
+class TestHowFarThroughTheBlock:
+    """Nothing on the page said where in the fifteen minutes he
+    was. He takes one trade per block, so the time left is part of
+    the decision and it was not there."""
+
+    W = {"o": 6800.0, "h": 6805.0, "l": 6799.0, "c": 6803.0,
+         "start_ts": 900_000.0, "period_s": 900.0}
+
+    def test_it_counts_down_from_the_boundary(self):
+        a = tf.anchored(self.W, now=900_000.0 + 612.0)
+        assert a["elapsed"] == 612.0
+        assert a["left"] == 288.0
+        assert a["pct"] == 0.68
+
+    def test_at_the_open_the_whole_block_is_left(self):
+        a = tf.anchored(self.W, now=900_000.0)
+        assert a["left"] == 900.0 and a["elapsed"] == 0.0
+
+    def test_it_never_runs_past_the_end(self):
+        """A window that has not rolled yet must not report
+        negative time, which would render as a countdown going
+        backwards."""
+        a = tf.anchored(self.W, now=900_000.0 + 1_500.0)
+        assert a["left"] == 0.0
+        assert a["elapsed"] == 900.0
+        assert a["pct"] == 1.0
+
+    def test_a_clock_behind_the_window_does_not_go_negative(self):
+        a = tf.anchored(self.W, now=899_000.0)
+        assert a["elapsed"] == 0.0 and a["left"] == 900.0
+
+    def test_the_period_decides_the_countdown(self):
+        a = tf.anchored({**self.W, "period_s": 300.0},
+                        now=900_000.0 + 60.0)
+        assert a["left"] == 240.0
+
+    def test_no_period_reports_no_countdown(self):
+        a = tf.anchored({k: v for k, v in self.W.items()
+                         if k != "period_s"}, now=900_000.0)
+        assert a["left"] is None and a["pct"] is None
+
+    def test_the_wall_clock_drives_it_not_the_last_print(self):
+        """A countdown driven off the tape would stop counting
+        down whenever the tape went quiet -- which is exactly when
+        someone would be staring at it."""
+        quiet = {**self.W, "c": 6803.0, "trades": 1}
+        early = tf.anchored(quiet, now=900_000.0 + 100.0)["left"]
+        later = tf.anchored(quiet, now=900_000.0 + 500.0)["left"]
+        assert later < early, (early, later)
+
+
+class TestWhoPaidForTheMove:
+    """Twelve ticks off the open on positive delta is being
+    bought. The same twelve on negative delta is sellers hitting
+    into it. Both read identically without this."""
+
+    W = {"o": 6800.0, "h": 6805.0, "l": 6799.0, "c": 6803.0,
+         "start_ts": 900_000.0, "period_s": 900.0,
+         "buy": 5000.0, "sell": 3160.0, "unknown": 0.0}
+
+    def test_up_on_buying_is_paid_for(self):
+        a = tf.anchored({**self.W, "delta": 1840.0}, now=900_000.0)
+        assert a["paid"] == "with"
+        assert a["delta"] == 1840.0
+
+    def test_up_on_selling_is_absorbed(self):
+        a = tf.anchored({**self.W, "delta": -1200.0}, now=900_000.0)
+        assert a["paid"] == "against"
+
+    def test_down_on_selling_is_paid_for(self):
+        a = tf.anchored({**self.W, "c": 6796.0, "delta": -1200.0},
+                        now=900_000.0)
+        assert a["from_open"] < 0
+        assert a["paid"] == "with"
+
+    def test_down_on_buying_is_absorbed(self):
+        a = tf.anchored({**self.W, "c": 6796.0, "delta": 900.0},
+                        now=900_000.0)
+        assert a["paid"] == "against"
+
+    def test_sitting_on_the_open_says_nothing(self):
+        """"against" on a bar sitting on its open is a warning
+        about nothing."""
+        a = tf.anchored({**self.W, "c": 6800.0, "delta": -900.0},
+                        now=900_000.0)
+        assert a["paid"] == ""
+
+    def test_no_delta_says_nothing(self):
+        a = tf.anchored({**self.W, "delta": 0.0}, now=900_000.0)
+        assert a["paid"] == ""
+
+    def test_a_sideless_tape_is_reported_not_hidden(self):
+        """A tape that cannot attribute its prints must not read
+        as a balanced one."""
+        a = tf.anchored({**self.W, "delta": 100.0, "buy": 100.0,
+                         "sell": 0.0, "unknown": 900.0},
+                        now=900_000.0)
+        assert a["unknown"] == 0.9, a
+
+    def test_a_clean_tape_reports_none(self):
+        a = tf.anchored({**self.W, "delta": 1840.0}, now=900_000.0)
+        assert a["unknown"] == 0.0
+
+
+class TestBothReachTheScreen:
+    """The last two readings that were computed and never drawn
+    each looked exactly like a feature that does nothing."""
+
+    @staticmethod
+    def _say(anchor):
+        return {"journal": {"chartsay": {
+            "word": "GOING UP", "way": "up", "state": "up",
+            "off": 0.0, "building": True, "say": "going up",
+            "bar_ts": 5.0, "lower": {}, "lower2": {},
+            "pair": {"on": True, "label": "15m", "pair": [5000, 2000],
+                     "tf_dir": "up", "state": "real_up",
+                     "word": "REAL UP"},
+            "anchor": anchor}}}
+
+    BASE = {"on": True, "open": 6800.0, "px": 6803.0,
+            "from_open": 12.0, "up": 20.0, "down": 4.0, "held": 0.6,
+            "unknown": 0.0}
+
+    def test_the_countdown_is_drawn_as_minutes_and_seconds(self,
+                                                           page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {**self.BASE, "left": 288.0, "elapsed": 612.0,
+             "delta": 1840.0, "paid": "with"}))
+        assert "4:48" in out, out
+        assert "left" in out
+
+    def test_the_last_minute_is_marked(self, page_js):
+        """One trade per block, so the final minute is a different
+        proposition and reads as one."""
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {**self.BASE, "left": 45.0, "delta": 100.0,
+             "paid": "with"}))
+        assert "0:45" in out, out
+        assert 'class="short">0:45' in out, out
+
+    def test_absorbed_says_so(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {**self.BASE, "left": 300.0, "delta": -1200.0,
+             "paid": "against"}))
+        assert "absorbed" in out, out
+        assert "-1200" in out, out
+        assert "paid for" not in out
+
+    def test_paid_for_says_so(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {**self.BASE, "left": 300.0, "delta": 1840.0,
+             "paid": "with"}))
+        assert "paid for" in out, out
+        assert "+1840" in out, out
+
+    def test_a_sideless_tape_is_called_out(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {**self.BASE, "left": 300.0, "delta": 100.0,
+             "paid": "with", "unknown": 0.9}))
+        assert "90% no side" in out, out
+
+    def test_a_clean_tape_is_not_nagged_about(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {**self.BASE, "left": 300.0, "delta": 100.0,
+             "paid": "with", "unknown": 0.02}))
+        assert "no side" not in out, out
+
+    def test_no_countdown_draws_no_countdown(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", self._say(
+            {**self.BASE, "left": None, "delta": 0.0, "paid": ""}))
+        # NOT a bare "left" -- margin-left, padding-left and
+        # border-left all contain it, and the test passed for the
+        # wrong reason until it was pinned to the countdown's own
+        # markup.
+        assert " left</span>" not in out, out
+        assert "+12t" in out
+
+
+class TestTheDeltaIsTheTapeNotTheBook:
+    """`net_cvd` is what the aggressors did; `net_ofi` is what the
+    book did. They are different measurements that both sit on the
+    same window, and the one labelled "paid for" has to be the
+    trades -- a book number wearing that word would say someone
+    bought when nobody did."""
+
+    @staticmethod
+    def _tape(monkeypatch):
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from liqmap.fusedbar import FusedBars
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = {p: ClockWindows(period_s=p)
+                          for p in (60.0, 300.0, 900.0)}
+        tape.clockwin = tape.clockwins[900.0]
+        tape.fusedbars = {(5_000, 2_000): FusedBars(tick_target=400,
+                                                    ofi_target=1)}
+        tick = 250_000_000
+        base = 4_500_000.0
+        # SELLERS AGGRESSING INTO A RISING BOOK. The traded delta
+        # goes one way and the book goes the other, so a reading
+        # taken off the wrong one is unmissable.
+        for i in range(2130):
+            px = 6800.0 + i * 0.02
+            raw = int(px * 1e9)
+            tape.offer(_Rec(int((base + i * 0.2) * 1e9), raw, 2.0, "A",
+                            raw, raw + tick, 400, 40))
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    def test_the_fixture_makes_them_disagree(self, monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        cur = tape.clockwins[900.0].current
+        assert cur.net_cvd < 0, cur.net_cvd
+        assert cur.net_cvd != cur.net_ofi, (cur.net_cvd, cur.net_ofi)
+
+    def test_the_route_reports_the_traded_delta(self, client,
+                                                monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900"
+                    "&tf_anchor=true", headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": "5000x2000",
+                           "bars": 300}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        a = ((d.get("journal") or {}).get("chartsay") or {}).get("anchor")
+        cur = tape.clockwins[900.0].current
+        assert a and a.get("on") is True, d.get("journal")
+        assert a["delta"] == round(float(cur.net_cvd), 1), (a, cur.net_cvd)
+        assert a["delta"] != round(float(cur.net_ofi), 1), a
+
+    def test_price_up_on_selling_reads_absorbed(self, client,
+                                                monkeypatch):
+        """The shape this number exists to catch."""
+        _rt, _tape = self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900"
+                    "&tf_anchor=true", headers=H)
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": "5000x2000",
+                           "bars": 300}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        a = ((d.get("journal") or {}).get("chartsay") or {}).get("anchor")
+        assert a["from_open"] > 0, a
+        assert a["paid"] == "against", a

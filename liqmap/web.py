@@ -8494,6 +8494,21 @@ def create_app() -> FastAPI:
                     "l": float(d.get("last_low") or 0.0),
                     "c": float(d.get("last_close") or 0.0),
                     "start_ts": float(d.get("start_ts") or 0.0),
+                    # THE PERIOD, so the countdown does not have to
+                    # be told separately what it is counting down.
+                    "period_s": float(d.get("period_s") or period_s),
+                    # DELTA SINCE THE BLOCK OPENED. `net_cvd` is
+                    # signed by aggressor -- a buy adds, a sell
+                    # subtracts -- and it resets with the window,
+                    # so it is already anchored to the open with
+                    # nothing to reset here.
+                    "delta": float(d.get("net_cvd") or 0.0),
+                    "buy": float(d.get("buy_size") or 0.0),
+                    "sell": float(d.get("sell_size") or 0.0),
+                    # HOW MUCH OF IT HAD NO SIDE. A tape full of
+                    # unknown-side prints must not be able to look
+                    # like a balanced one.
+                    "unknown": float(d.get("unknown_size") or 0.0),
                     "trades": int(d.get("trades") or 0)}
         except Exception:                               # noqa: BLE001
             return {}
@@ -8665,7 +8680,7 @@ def create_app() -> FastAPI:
                     # computed, shipped, and invisible, which is
                     # the exact shape of the last bug here.
                     if bool(getattr(s_, "tf_anchor", False)):
-                        anchor_ = _tfo.anchored(win)
+                        anchor_ = _tfo.anchored(win, now=time.time())
                 pair_.pop("buckets", None)
                 pair_["pair"] = [int(pair[0]), int(pair[1])]
             except Exception as exc:                    # noqa: BLE001
@@ -21381,6 +21396,13 @@ function paintChartSay(d) {
      sentence about the bar, and these are about the block. */
   const A = c.anchor || {};
   const sgn = (n) => (Number(n) > 0 ? '+' : '') + Number(n).toFixed(0);
+  /* Minutes and seconds, because 288 is a number you have to
+     convert and 4:48 is one you read. */
+  const mmss = (s) => {
+    const n = Math.max(0, Math.round(Number(s) || 0));
+    return Math.floor(n / 60) + ':'
+           + String(n % 60).padStart(2, '0');
+  };
   const anchorLine = A.on
     ? '<div class="thin" style="margin-top:5px;line-height:1.6">'
       + '<span style="opacity:.65">from the '
@@ -21399,6 +21421,36 @@ function paintChartSay(d) {
           ? ''
           : '<span style="opacity:.65"> &middot; holding </span>'
             + '<b>' + Math.round(Number(A.held) * 100) + '%</b>')
+      /* WHO PAID FOR IT. Twelve ticks off the open on positive
+         delta is being bought; the same twelve on negative delta
+         is sellers hitting into it. Without this they read the
+         same. */
+      + (A.paid
+          ? '<span style="opacity:.65"> &middot; </span>'
+            + '<b class="' + (A.paid === 'with' ? 'long' : 'short') + '">'
+            + (A.paid === 'with' ? 'paid for' : 'absorbed') + '</b>'
+            + '<span class="thin" style="opacity:.6"> ('
+            + sgn(A.delta) + ')</span>'
+          : (Number(A.delta)
+              ? '<span class="thin" style="opacity:.6"> &middot; delta '
+                + sgn(A.delta) + '</span>'
+              : ''))
+      /* A TAPE THAT CANNOT ATTRIBUTE ITS PRINTS must not read as
+         a balanced one, so an unusual share of sideless volume is
+         said rather than folded into the delta silently. */
+      + (Number(A.unknown) > 0.2
+          ? '<span class="short" style="opacity:.7"> &middot; '
+            + Math.round(Number(A.unknown) * 100) + '% no side</span>'
+          : '')
+      /* HOW FAR THROUGH THE BLOCK. One trade per candle, so the
+         time left is part of the decision and was nowhere on the
+         page. */
+      + (A.left === null || A.left === undefined
+          ? ''
+          : '<span style="opacity:.65"> &middot; </span>'
+            + '<b' + (Number(A.left) <= 60 ? ' class="short"' : '') + '>'
+            + mmss(A.left) + '</b>'
+            + '<span style="opacity:.65"> left</span>')
       + '<span class="thin" style="opacity:.55"> &middot; open '
       + Number(A.open).toFixed(2) + '</span>'
       + '</div>'
