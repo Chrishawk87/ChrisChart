@@ -567,7 +567,12 @@ class TickBars:
 
     __slots__ = ("per_bar", "keep", "period_s", "done", "_cur",
                  "_prints", "_unknown", "_bars_built", "_clock_cuts",
-                 "_last_by_clock", "roll", "_last_px")
+                 "_last_by_clock", "roll", "_last_px",
+                 # Restored history and the close hook. Declared
+                 # here because this class has __slots__ -- an
+                 # attribute set in __init__ and not named here
+                 # raises, which is the point of the slots.
+                 "restored", "on_close")
 
     def __init__(self, per_bar: int = DEFAULT_PER_BAR,
                  keep: int = KEEP, period_s: float = 0.0) -> None:
@@ -592,6 +597,23 @@ class TickBars:
         self.period_s = max(0.0, float(period_s or 0.0))
         self.done: deque[TickBar] = deque(maxlen=self.keep)
         self._cur: TickBar | None = None
+        # ---- HISTORY RESTORED FROM DISK ----------------------
+        #
+        # Chris: "everytime i reset or restart the page all the
+        # ticks charts candles disappear and i have to start over
+        # from scratch". These are CLOSED bars from an earlier run,
+        # already in the shape `rows()` returns.
+        #
+        # ROWS, NOT BARS. They are drawn and read; they are never
+        # resumed, and no counter or accumulator in this builder is
+        # seeded from them. That is the whole of why keeping them is
+        # honest when resuming a half-built bar would not be.
+        self.restored: list[dict] = []
+        # CALLED WHEN A BAR CLOSES, with the row it became. The tape
+        # thread runs this, so whatever is attached must return at
+        # once -- it is a queue put, not a write.
+        self.on_close = None
+
         self._prints = 0            # prints seen, all time
         self._unknown = 0           # of those, with no side
         self._bars_built = 0
@@ -653,6 +675,7 @@ class TickBars:
             b.closed = True
             b.by_clock = True
             self.done.append(b)
+            self._fire_closed(b)
             self._bars_built += 1
             self._clock_cuts += 1
             self._last_by_clock = True
@@ -720,6 +743,7 @@ class TickBars:
         if b.trades >= self.per_bar:
             b.closed = True
             self.done.append(b)
+            self._fire_closed(b)
             self._bars_built += 1
             self._last_by_clock = False
             self._cur = None
@@ -774,6 +798,22 @@ class TickBars:
             return ""
         return "up" if bar.close >= bar.open else "down"
 
+    def _fire_closed(self, bar) -> None:
+        """Hand the finished bar to whoever is keeping them.
+
+        THE TAPE THREAD IS HERE. Whatever is attached must return
+        at once and must never raise -- a store that is full, slow
+        or broken costs history, and history is worth strictly less
+        than the feed.
+        """
+        cb = self.on_close
+        if cb is None:
+            return
+        try:
+            cb(bar.to_dict())
+        except Exception:                               # noqa: BLE001
+            pass
+
     def rows(self, limit: int = 200, include_live: bool = True) -> list[dict]:
         """Closed bars oldest-first, with the forming bar appended.
 
@@ -784,7 +824,12 @@ class TickBars:
         missed, because the bar did not exist before its first print.
         """
         n = max(1, int(limit))
-        out = [b.to_dict() for b in list(self.done)[-n:]]
+        # RESTORED BARS FIRST, then this session's, then the one
+        # forming. Oldest to newest across the join, and the slice
+        # is taken after they are joined -- taking it from each
+        # separately would hand back a gap in the middle.
+        out = ([dict(r) for r in self.restored]
+               + [b.to_dict() for b in self.done])[-n:]
         if include_live and self._cur is not None:
             out.append(self._cur.to_dict())
         return out

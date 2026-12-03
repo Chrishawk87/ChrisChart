@@ -1160,6 +1160,20 @@ class Runtime:
                         tick_target=int(a), ofi_target=int(b),
                         max_s=max_s_for(int(a), int(b)))
                     for a, b in _FPAIRS}
+            # ---- HISTORY BACK, AND KEPT FROM NOW ON -------------
+            #
+            # Chris: "everytime i reset or restart the page all the
+            # ticks charts candles disappear and i have to start
+            # over from scratch". Every builder above was just
+            # created empty; this gives each one its CLOSED bars
+            # back and attaches the hook that keeps the next ones.
+            #
+            # AFTER THEY ARE ALL BUILT, in one place, rather than
+            # beside each `if not ...:` above -- three copies of
+            # this is three places for one of them to be forgotten
+            # when a fourth series is added.
+            _attach_barstore(svc.tape)
+
             if svc.tape.flowread is None:
                 from .flowread import FlowRead
                 svc.tape.flowread = FlowRead()
@@ -2844,6 +2858,66 @@ def runtime() -> Runtime:
 # --------------------------------------------------------------------------
 # auth
 # --------------------------------------------------------------------------
+
+
+_BARSTORE = None
+_BARSTORE_LOCK = threading.Lock()
+
+
+def barstore():
+    """The one store, made on first use.
+
+    ONE PER PROCESS, because it owns a writer thread and a queue;
+    a second would double both and interleave their batches.
+    """
+    global _BARSTORE
+    with _BARSTORE_LOCK:
+        if _BARSTORE is None:
+            from .barstore import BarStore
+            import os as _os
+            _BARSTORE = BarStore(_os.environ.get("LIQMAP_DB")
+                                 or "liqmap.db")
+        return _BARSTORE
+
+
+def _attach_barstore(tape) -> None:
+    """Give every count series its closed bars back, and keep them.
+
+    BEST EFFORT, ALWAYS. A store that cannot be opened must cost
+    history and nothing else -- the chart drawing live bars with no
+    past is what happens today, and it is survivable. A tape that
+    will not start is not.
+    """
+    try:
+        st = barstore()
+    except Exception:                                   # noqa: BLE001
+        return
+    sym = str(getattr(tape, "symbol", "") or "ES")
+
+    def wire(kind: str, a: int, b: int, bld) -> None:
+        if bld is None or getattr(bld, "restored", None) is None:
+            return
+        # ALREADY WIRED means this ran twice; loading again would
+        # double the history on the chart.
+        if getattr(bld, "on_close", None) is not None:
+            return
+        try:
+            bld.restored = st.load(sym, kind, a, b)
+        except Exception:                               # noqa: BLE001
+            bld.restored = []
+        bld.on_close = (
+            lambda row, _k=kind, _a=a, _b=b: st.save(sym, _k, _a, _b, row))
+
+    try:
+        for n, bld in (getattr(tape, "tickbars", None) or {}).items():
+            wire("tick", int(n), 0, bld)
+        for key, bld in (getattr(tape, "tickbars_timed", None)
+                         or {}).items():
+            wire("tick_timed", int(key[0]), int(float(key[1])), bld)
+        for key, bld in (getattr(tape, "fusedbars", None) or {}).items():
+            wire("fused", int(key[0]), int(key[1]), bld)
+    except Exception:                                   # noqa: BLE001
+        pass
 
 def require_token(authorization: str = Header(default=""),
                   token: str = Query(default="")) -> None:

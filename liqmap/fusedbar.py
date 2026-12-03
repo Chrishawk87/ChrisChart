@@ -316,7 +316,9 @@ class FusedBars:
 
     __slots__ = ("tick_target", "ofi_target", "max_s", "keep", "done",
                  "_cur", "_prev", "_built", "_capped", "_tradeable",
-                 "_prints")
+                 # Restored history and the close hook. Named here
+                 # because this class has __slots__.
+                 "_prints", "restored", "on_close")
 
     def __init__(self, tick_target: int = TICK_TARGET,
                  ofi_target: int = OFI_TARGET,
@@ -330,6 +332,23 @@ class FusedBars:
         self.keep = max(1, int(keep))
         self.done: deque[FusedBar] = deque(maxlen=self.keep)
         self._cur: FusedBar | None = None
+        # ---- HISTORY RESTORED FROM DISK ----------------------
+        #
+        # Chris: "everytime i reset or restart the page all the
+        # ticks charts candles disappear and i have to start over
+        # from scratch". These are CLOSED bars from an earlier run,
+        # already in the shape `rows()` returns.
+        #
+        # ROWS, NOT BARS. They are drawn and read; they are never
+        # resumed, and no counter or accumulator in this builder is
+        # seeded from them. That is the whole of why keeping them is
+        # honest when resuming a half-built bar would not be.
+        self.restored: list[dict] = []
+        # CALLED WHEN A BAR CLOSES, with the row it became. The tape
+        # thread runs this, so whatever is attached must return at
+        # once -- it is a queue put, not a write.
+        self.on_close = None
+
         # The previous touch, carried ACROSS bars. The OFI resets at
         # a close but the book does not restart, and treating the
         # first update of a new bar as if there were no previous one
@@ -360,6 +379,7 @@ class FusedBars:
         bar.close_reason = reason
         bar.closed = True
         self.done.append(bar)
+        self._fire_closed(bar)
         self._built += 1
         if reason == "capped":
             self._capped += 1
@@ -442,9 +462,29 @@ class FusedBars:
     def last_closed(self) -> FusedBar | None:
         return self.done[-1] if self.done else None
 
+    def _fire_closed(self, bar) -> None:
+        """Hand the finished bar to whoever is keeping them.
+
+        THE TAPE THREAD IS HERE. Whatever is attached must return
+        at once and must never raise -- a store that is full, slow
+        or broken costs history, and history is worth strictly less
+        than the feed.
+        """
+        cb = self.on_close
+        if cb is None:
+            return
+        try:
+            cb(bar.to_dict())
+        except Exception:                               # noqa: BLE001
+            pass
+
     def rows(self, limit: int = 200, include_live: bool = True) -> list[dict]:
         n = max(1, int(limit))
-        out = [b.to_dict() for b in list(self.done)[-n:]]
+        # RESTORED BARS FIRST, then this session's, then the one
+        # forming. The slice is taken after the join, because
+        # slicing each separately would leave a gap in the middle.
+        out = ([dict(r) for r in self.restored]
+               + [b.to_dict() for b in self.done])[-n:]
         if include_live and self._cur is not None:
             out.append(self._cur.to_dict())
         return out
