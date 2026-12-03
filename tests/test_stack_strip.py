@@ -256,6 +256,14 @@ globalThis.__probe = {
     paintJournal({journal: {settings: settings}});
     return !!document.getElementById(id).checked;
   },
+  /* The strip, painted from the reading that rides the candle
+     payload. NO BACKTICKS IN HERE. */
+  chartSayStrip(d) {
+    _ofiLast = null; _ofiStripCoin = '';
+    _sayPainted = false;
+    paintChartSay(d);
+    return document.getElementById('stackStrip').innerHTML;
+  },
   jnlQuery(id, value) {
     document.getElementById(id).value = String(value);
     let got = '';

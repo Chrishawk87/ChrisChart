@@ -1925,3 +1925,166 @@ class TestTheDeltaIsTheTapeNotTheBook:
         a = ((d.get("journal") or {}).get("chartsay") or {}).get("anchor")
         assert a["from_open"] > 0, a
         assert a["paid"] == "against", a
+
+
+class TestTheStripFollowsTheChart:
+    """Chris: "the reader that sits under the stack under your
+    timeframe ... i would like it to read whatever i select on the
+    chart including the timeframe if i select that as well".
+
+    It read the OFI panel's own contract size -- a different
+    control in a different panel -- so the line under the stack
+    could describe a series he was not looking at.
+    """
+
+    @staticmethod
+    def _tape(monkeypatch):
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from liqmap.fusedbar import FusedBars
+        from liqmap.tickbar import PER_BAR_CHOICES, TickBars
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = {p: ClockWindows(period_s=p)
+                          for p in (60.0, 300.0, 900.0)}
+        tape.clockwin = tape.clockwins[900.0]
+        tape.tickbars = {int(n): TickBars(per_bar=int(n))
+                         for n in PER_BAR_CHOICES}
+        tape.fusedbars = {(a, b): FusedBars(tick_target=400, ofi_target=1)
+                          for a, b in ((5_000, 2_000), (10_000, 4_000))}
+        tick = 250_000_000
+        base = 5_400_000.0
+        for i in range(2130):
+            px = 6800.0 + i * 0.03
+            raw = int(px * 1e9)
+            tape.offer(_Rec(int((base + i * 0.2) * 1e9), raw, 2.0, "B",
+                            raw, raw + tick, 100, 100))
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    def _strip(self, client, interval):
+        H = {"Authorization": "Bearer t0ken"}
+        r = client.get("/api/chart",
+                       params={"coin": "ES", "interval": interval,
+                               "bars": 200}, headers=H)
+        assert r.status_code == 200, r.text
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        return ((d.get("journal") or {}).get("chartsay") or {}).get("strip")
+
+    def test_a_fused_selection_is_read_as_that_pair(self, client,
+                                                    monkeypatch):
+        self._tape(monkeypatch)
+        s = self._strip(client, "5000x2000")
+        assert s["on"] is True, s
+        assert s["kind"] == "fused" and s["label"] == "5000x2000", s
+        assert s["dir"] in ("up", "down"), s
+
+    def test_selecting_the_other_pair_moves_it(self, client, monkeypatch):
+        self._tape(monkeypatch)
+        assert self._strip(client, "5000x2000")["label"] == "5000x2000"
+        assert self._strip(client, "10000x4000")["label"] == "10000x4000"
+
+    def test_a_tick_selection_is_read_as_that_tick_series(self, client,
+                                                          monkeypatch):
+        self._tape(monkeypatch)
+        s = self._strip(client, "1000t")
+        assert s["on"] is True, s
+        assert s["kind"] == "tick", s
+        assert "1000" in s["label"] or "1,000" in s["label"], s
+
+    def test_a_timeframe_is_read_as_the_clock_window(self, client,
+                                                     monkeypatch):
+        """"including the timeframe if i select that as well" --
+        there is no OFI accumulator behind a 15-minute candle, but
+        the window has the period's own net OFI and net delta."""
+        _rt, tape = self._tape(monkeypatch)
+        s = self._strip(client, "15m")
+        assert s["on"] is True, s
+        assert s["kind"] == "time" and s["label"] == "15m", s
+        cur = tape.clockwins[900.0].current
+        assert s["delta"] == float(cur.net_cvd), (s, cur.net_cvd)
+        assert s["ofi"] == float(cur.net_ofi), (s, cur.net_ofi)
+
+    def test_the_five_minute_window_is_its_own(self, client, monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        s = self._strip(client, "5m")
+        assert s["label"] == "5m", s
+        assert s["delta"] == float(tape.clockwins[300.0].current.net_cvd)
+
+    def test_the_book_and_the_tape_are_kept_apart(self, client,
+                                                  monkeypatch):
+        """Two different measurements. A single blended number
+        would hide the case where they disagree, which is the one
+        worth seeing."""
+        _rt, tape = self._tape(monkeypatch)
+        s = self._strip(client, "15m")
+        cur = tape.clockwins[900.0].current
+        assert float(cur.net_ofi) != float(cur.net_cvd), cur
+        assert s["ofi"] != s["delta"], s
+
+
+class TestTheStripDecidesNothing:
+    """Asked directly whether the rule should follow the chart,
+    Chris said display only."""
+
+    def test_the_rule_does_not_read_the_selection(self):
+        for name in ("fusedread.py", "fusion.py", "journal.py"):
+            src = (SRC / name).read_text()
+            assert "_chart_sel" not in src, name
+            assert "_strip_read" not in src, name
+
+    def test_the_gate_still_reads_its_own_settings(self):
+        """The gate's pair comes from `fused_ticks`/`fused_ofi`.
+        If the chart could move it, selecting a chart would change
+        what the auto trader trades."""
+        src = (SRC / "web.py").read_text()
+        i = src.index("            _fpair = (int(getattr(s, \"fused_ticks\"")
+        seg = src[i:i + 400]
+        assert "_chart_sel" not in seg, seg[:200]
+        assert "fused_ticks" in seg
+
+
+class TestTheStripReachesTheScreen:
+
+    @staticmethod
+    def _say(strip):
+        return {"journal": {"chartsay": {
+            "word": "GOING UP", "way": "up", "state": "up",
+            "off": 0.0, "building": True, "say": "going up",
+            "bar_ts": 5.0, "lower": {}, "lower2": {},
+            "pair": {}, "anchor": {"on": False}, "strip": strip}}}
+
+    def test_a_fused_reading_is_drawn(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSayStrip", self._say(
+            {"on": True, "kind": "fused", "label": "5000x2000",
+             "dir": "up", "ofi": 640.0, "delta": -120.0, "px": 6803.25}))
+        assert "5000x2000" in out, out
+        assert "UP" in out and "6803.25" in out, out
+        assert "+640" in out and "-120" in out, out
+
+    def test_a_timeframe_reading_is_drawn(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSayStrip", self._say(
+            {"on": True, "kind": "time", "label": "15m", "dir": "down",
+             "ofi": -2400.0, "delta": -900.0, "px": 6791.0}))
+        assert "15m" in out and "DOWN" in out, out
+        assert "-2,400" in out or "-2400" in out, out
+
+    def test_a_selection_with_nothing_behind_it_says_so(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSayStrip", self._say(
+            {"on": False, "kind": "time", "label": "1h",
+             "why": "no window is kept for that interval"}))
+        assert "no window is kept" in out, out

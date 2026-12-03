@@ -208,6 +208,11 @@ class Runtime:
         # meant to be lost on a restart rather than outlive the
         # screen it describes.
         self._chart_pair: dict[str, tuple[tuple[int, int], float]] = {}
+        # AND WHAT KIND OF CHART IT IS. The pair above only knows
+        # about fused selections; this knows about tick sizes and
+        # time intervals too, so a reader can follow the chart
+        # whatever is on it.
+        self._chart_sel: dict[str, dict] = {}
         # Deterministic state engine sits on the worker thread.  It
         # reads tape.book (atomically rebound) and never takes a lock.
         self.state_engine = _StateEngine()
@@ -2919,6 +2924,15 @@ def _attach_barstore(tape) -> None:
     except Exception:                                   # noqa: BLE001
         pass
 
+# How long each named interval lasts. Only the ones the engine
+# already keeps a clock window for matter here -- a selection with
+# no window behind it records zero and the reader says so rather
+# than reading the nearest.
+_TF_SECONDS: dict[str, int] = {
+    "1m": 60, "5m": 300, "15m": 900,
+}
+
+
 def require_token(authorization: str = Header(default=""),
                   token: str = Query(default="")) -> None:
     """Bearer header or ?token= query. Both, because a dashboard link in a
@@ -5425,6 +5439,8 @@ def create_app() -> FastAPI:
             # keep in sync.
             try:
                 rt._chart_pair[str(coin)] = (_pair, time.time())
+                _chart_sel(rt, coin, "fused", _pair[0], _pair[1],
+                           _fb.label(*_pair))
             except Exception:                           # noqa: BLE001
                 pass
             rows = bld.rows(limit=n, include_live=True)
@@ -5492,6 +5508,11 @@ def create_app() -> FastAPI:
             if bld is None:
                 near = min(books, key=lambda k: abs(int(k) - _per))
                 bld, _per = books[near], int(near)
+            try:
+                _chart_sel(rt, coin, "tick", int(_per), 0,
+                           _tb.label(int(_per)))
+            except Exception:                           # noqa: BLE001
+                pass
             rows = bld.rows(limit=n, include_live=True)
             if not rows:
                 return {**out, "interval": _tb.label(_per), "source": "tick",
@@ -5546,6 +5567,13 @@ def create_app() -> FastAPI:
         # profile that does not line up with the candles beside it,
         # and the disagreement is invisible until someone measures
         # off both.
+        # THE SELECTION IS RECORDED HERE, before anything can
+        # return. The time path has several exits -- no bars yet,
+        # no feed, the normal one -- and recording it at each is
+        # three places for one of them to be missed.
+        _chart_sel(rt, coin, "time", _TF_SECONDS.get(str(interval), 0),
+                   0, str(interval))
+
         cme = rt.cme_feed(coin)
         candles, _why, source = _candle_rows(coin, interval, n)
         if not candles and cme is None:
@@ -7196,7 +7224,7 @@ def create_app() -> FastAPI:
                                   "way": "", "off": 0.0, "bar_ts": 0.0,
                                   "building": False, "lower": {},
                                   "lower2": {}, "pair": {},
-                                  "anchor": {},
+                                  "anchor": {}, "strip": {},
                                   "why": f"{type(exc).__name__}: {exc}"}}
 
         # AND AT THE TOP LEVEL AS WELL, THE SAME OBJECT.
@@ -8443,6 +8471,32 @@ def create_app() -> FastAPI:
         if getattr(tape, "clockwin", None) is None:
             tape.clockwin = wins[900.0]
 
+    def _chart_sel(rt_, coin_, kind: str, a: int, b: int,
+                   label: str) -> None:
+        """Record what the chart is drawing, whatever kind it is.
+
+        Chris, of the strip under the stack: "i would like it to
+        read whatever i select on the chart including the timeframe
+        if i select that as well".
+
+        THE SAME TRICK AS THE PAIR, WIDENED. `_chart_pair` only ever
+        learned about fused selections, so a tick size or a time
+        interval left it holding whatever was charted last. This
+        records all three, from the request that draws them, which
+        is the one thing that cannot be out of step with what is on
+        the screen.
+
+        IT DECIDES NOTHING. The rule reads its own settings and is
+        untouched by this -- asked directly, Chris said display
+        only.
+        """
+        try:
+            rt_._chart_sel[str(coin_)] = {
+                "kind": str(kind), "a": int(a), "b": int(b or 0),
+                "label": str(label), "ts": time.time()}
+        except Exception:                               # noqa: BLE001
+            pass
+
     def _say_window(rt_, period_s: int) -> dict:
         """The REAL time candle in progress, off the live tape.
 
@@ -8503,6 +8557,11 @@ def create_app() -> FastAPI:
                     # so it is already anchored to the open with
                     # nothing to reset here.
                     "delta": float(d.get("net_cvd") or 0.0),
+                    # THE BOOK'S ACCUMULATOR for the same period,
+                    # beside the tape's. The strip reads both when
+                    # the chart is on a time interval; they are
+                    # different measurements and are kept apart.
+                    "ofi": float(d.get("net_ofi") or 0.0),
                     "buy": float(d.get("buy_size") or 0.0),
                     "sell": float(d.get("sell_size") or 0.0),
                     # HOW MUCH OF IT HAD NO SIDE. A tape full of
@@ -8518,6 +8577,92 @@ def create_app() -> FastAPI:
     # tape and a couple on a quiet one; this is a ceiling well
     # past either, not an estimate of it.
     TF_WINDOW_BARS = 240
+
+    def _strip_read(rt_, coin_: str) -> dict:
+        """The strip under the stack, reading whatever is charted.
+
+        Chris: "the reader that sits under the stack under your
+        timeframe ... i would like it to read whatever i select on
+        the chart including the timeframe if i select that as
+        well".
+
+        IT FOLLOWS THE CHART, NOT A SETTING. It used to read the
+        OFI panel's own contract size, which is a different control
+        in a different panel -- so the line under the stack could
+        be describing a series he was not looking at, which is the
+        same complaint the candle reading had.
+
+        AND IT DECIDES NOTHING. Asked directly whether the rule
+        should follow too, Chris said display only, so nothing here
+        is read by the gate or the journal.
+
+        A TIME INTERVAL IS ANSWERED WITH THE CLOCK WINDOW. There is
+        no OFI accumulator or tick bar behind a 15-minute candle,
+        but the window has the period's own net OFI and net delta,
+        which is the same question asked of the thing he selected.
+        """
+        off = {"on": False, "kind": "", "label": "", "dir": "",
+               "ofi": 0.0, "delta": 0.0, "px": 0.0, "why": ""}
+        try:
+            sel = (getattr(rt_, "_chart_sel", None) or {}).get(str(coin_))
+            if not sel:
+                return off
+            kind = str(sel.get("kind") or "")
+            a, b = int(sel.get("a") or 0), int(sel.get("b") or 0)
+            label = str(sel.get("label") or "")
+
+            if kind == "time":
+                if a <= 0:
+                    return {**off, "kind": kind, "label": label,
+                            "why": "no window is kept for that interval"}
+                w = _say_window(rt_, a)
+                if not w:
+                    return {**off, "kind": kind, "label": label,
+                            "why": "that window has not opened yet"}
+                return {"on": True, "kind": "time", "label": label,
+                        "dir": str(w.get("dir") or ""),
+                        # THE BOOK AND THE TAPE, both of the period.
+                        "ofi": float(w.get("ofi") or 0.0),
+                        "delta": float(w.get("delta") or 0.0),
+                        "px": float(w.get("c") or 0.0), "why": ""}
+
+            if kind == "tick":
+                t = _tick_now(rt_, per_bar=a) or {}
+                if not t:
+                    return {**off, "kind": kind, "label": label,
+                            "why": "that tick series has no bars yet"}
+                return {"on": True, "kind": "tick", "label": label,
+                        "dir": str(t.get("paint") or ""),
+                        "ofi": 0.0,
+                        "delta": float(t.get("up_prints") or 0.0)
+                        - float(t.get("down_prints") or 0.0),
+                        "px": float(t.get("close") or 0.0), "why": ""}
+
+            if kind == "fused":
+                svc = getattr(rt_, "ofi", None)
+                tape = getattr(svc, "tape", None) if svc else None
+                books = getattr(tape, "fusedbars", None) if tape else None
+                bld = (books or {}).get((a, b))
+                if bld is None:
+                    return {**off, "kind": kind, "label": label,
+                            "why": "that pair has no builder"}
+                rws = bld.rows(limit=2, include_live=True)
+                live = [r for r in rws
+                        if not str(r.get("close_reason") or "")]
+                if not live:
+                    return {**off, "kind": kind, "label": label,
+                            "why": "between bars"}
+                r = live[-1]
+                return {"on": True, "kind": "fused", "label": label,
+                        # THE COLOUR THE CHART PAINTS IT, so the word
+                        # and the candle cannot disagree.
+                        "dir": str(r.get("dir") or ""),
+                        "ofi": float(r.get("net_ofi") or 0.0),
+                        "delta": float(r.get("delta") or 0.0),
+                        "px": float(r.get("c") or 0.0), "why": ""}
+            return off
+        except Exception as exc:                        # noqa: BLE001
+            return {**off, "why": f"{type(exc).__name__}: {exc}"}
 
     def _chart_say(rt_, coin_: str) -> dict:
         """What the candle on the hybrid chart is doing.
@@ -8690,12 +8835,13 @@ def create_app() -> FastAPI:
                     "lower": _say_lower(rt_, s_),
                     "lower2": _say_lower(rt_, s_, "say_tick_bar_2",
                                          2000),
-                    "pair": pair_, "anchor": anchor_}
+                    "pair": pair_, "anchor": anchor_,
+                    "strip": _strip_read(rt_, coin_)}
         except Exception as exc:                        # noqa: BLE001
             return {"say": "", "word": "", "state": "", "way": "",
                     "off": 0.0, "bar_ts": 0.0, "building": False,
                     "lower": {}, "lower2": {}, "pair": {},
-                    "anchor": {},
+                    "anchor": {}, "strip": {},
                     "why": f"{type(exc).__name__}: {exc}"}
 
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
@@ -18576,11 +18722,58 @@ const CASC_WORD = {
    one the readings were taken on. A failed OFI poll leaves the last
    good payload in place, and a crypto symbol showing ES's bar is worse
    than showing nothing. */
+/* WHAT THE CHART IS SHOWING, read for the strip. Set from the
+   same payload the candle reading rides, so the two cannot end up
+   describing different series. */
+let _stripRead = null;
+
 function paintStackStrip() {
   const el = $('stackStrip');
   if (!el) return;
+
+  /* IT FOLLOWS THE CHART NOW.
+
+     Chris: "the reader that sits under the stack under your
+     timeframe ... i would like it to read whatever i select on the
+     chart including the timeframe if i select that as well".
+
+     It used to read the OFI panel's own contract size -- a
+     different control in a different panel -- so the line under
+     the stack could be describing a series he was not looking at.
+
+     DISPLAY ONLY. Asked directly, he said the rule must not
+     follow, and nothing here is read by the gate. */
+  const S = _stripRead;
+  if (S && S.on) {
+    const cls = S.dir === 'up' ? 'long' : S.dir === 'down' ? 'short' : '';
+    const num = (n) => (Number(n) > 0 ? '+' : '')
+                       + Number(n).toLocaleString();
+    el.innerHTML =
+      '<span class="stamp" style="width:100%">'
+      + esc(S.label || '') + ' &mdash; '
+      + (S.dir
+          ? '<b class="' + cls + '">' + esc(S.dir).toUpperCase() + '</b>'
+          : '<b style="color:var(--dim)">&mdash;</b>')
+      + (S.px ? ' <span class="thin">' + Number(S.px).toFixed(2)
+                + '</span>' : '')
+      /* THE BOOK AND THE TAPE STAY APART. They are different
+         measurements and a single blended number would hide the
+         case where they disagree, which is the one worth seeing. */
+      + (S.kind === 'tick'
+          ? ' &middot; <span class="thin">path ' + num(S.delta) + '</span>'
+          : ' &middot; <span class="thin">ofi ' + num(S.ofi)
+            + ' &middot; delta ' + num(S.delta) + '</span>')
+      + '</span>';
+    return;
+  }
+  /* NOTHING CHARTED YET, or the selection has no series behind it.
+     The old line is still the honest fallback -- it is a real
+     reading of a real bar, just not of the chart. */
   if (!_ofiLast || _ofiStripCoin !== coin()) {
-    el.innerHTML = '';
+    el.innerHTML = S && S.why
+      ? '<span class="stamp thin" style="width:100%">'
+        + esc(S.label || '') + ' &mdash; ' + esc(S.why) + '</span>'
+      : '';
     return;
   }
   el.innerHTML = ofiReadLine(_ofiLast.read, _ofiLast.price, 'stackReadLine')
@@ -21307,6 +21500,13 @@ function paintChartSay(d) {
     return;
   }
   _sayPainted = true;
+  /* THE STRIP RIDES THIS PAYLOAD. One poll, one source: a timer of
+     its own would be a second clock to keep in step with this one,
+     and the two lines are read together. */
+  if (c.strip !== undefined) {
+    _stripRead = c.strip;
+    try { paintStackStrip(); } catch (e) {}
+  }
   chirpFor(c);
   chirpNote();
   if (!c.word) {
