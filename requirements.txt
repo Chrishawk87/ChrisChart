@@ -3,7 +3,35 @@ scipy>=1.11
 requests>=2.31
 
 # Web service (Railway)
+#
+# THE OPENTELEMETRY PIN IS NOT ABOUT TELEMETRY. It is the only thing
+# keeping the service answering at all.
+#
+# Current FastAPI ships its own OpenTelemetry middleware, ahead of
+# every route, and it calls
+#
+#     _logs.get_logger("fastapi", __version__, provider,
+#                      schema_url=...)
+#
+# -- three positional arguments. opentelemetry-api 1.46.0 made
+# everything after the first keyword-only, so that call raises
+#
+#     TypeError: get_logger() takes 1 positional argument but 3
+#     positional arguments (and 1 keyword-only argument) were given
+#
+# on EVERY request, before a line of this package runs. The whole
+# site answers 500 and the traceback never reaches `liqmap`, which
+# is what makes a dependency bump look like a broken deploy.
+#
+# IT NEEDED NO CHANGE HERE TO HAPPEN. `fastapi>=0.110` with no
+# ceiling and an unpinned transitive otel let the pair drift apart
+# on a rebuild that changed nothing but the date.
+#
+# 1.45.3 still takes those arguments positionally and serves 200,
+# with the identical FastAPI. Lift this when FastAPI calls
+# `get_logger` by keyword.
 fastapi>=0.110
+opentelemetry-api>=1.30,<1.46
 uvicorn[standard]>=0.27
 
 # Required for the chart-history upload endpoint, and NOT optional.
