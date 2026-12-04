@@ -5381,7 +5381,7 @@ def create_app() -> FastAPI:
                 # over a rectangle painted green, which is worse
                 # than either alone.
                 w = _say_window(rt, p_)
-                if bks and w and w.get("c"):
+                if bks and w.get("c"):
                     live = bks[-1]
                     live.update({
                         "o": w["o"] or live["o"],
@@ -8639,9 +8639,15 @@ def create_app() -> FastAPI:
                 # to the reconstruction it was just taken off.
                 _ensure_windows(rt_)
                 cw = _windows_for(rt_, float(period_s))
-            cur = getattr(cw, "current", None) if cw else None
+            if cw is None:
+                return {"why": "this build keeps no clock windows"}
+            cur = getattr(cw, "current", None)
             if cur is None:
-                return {}
+                # SAYS WHY, rather than handing back an empty dict.
+                # An empty one is indistinguishable from "the
+                # candle is flat", and telling those apart is the
+                # whole difference between a reading and a guess.
+                return {"why": "no print has opened this window yet"}
             d = cur.to_dict()
             return {"dir": ("" if str(d.get("last_dir")) == "flat"
                             else str(d.get("last_dir") or "")),
@@ -8681,8 +8687,8 @@ def create_app() -> FastAPI:
                     # like a balanced one.
                     "unknown": float(d.get("unknown_size") or 0.0),
                     "trades": int(d.get("trades") or 0)}
-        except Exception:                               # noqa: BLE001
-            return {}
+        except Exception as exc:                        # noqa: BLE001
+            return {"why": f"{type(exc).__name__}: {exc}"}
 
     # HOW FAR BACK THE TIME CANDLE LOOKS, in count bars. A
     # 15-minute period holds a handful of fused bars on a busy
@@ -8728,7 +8734,7 @@ def create_app() -> FastAPI:
                     return {**off, "kind": kind, "label": label,
                             "why": "no window is kept for that interval"}
                 w = _say_window(rt_, a)
-                if not w:
+                if not w.get("c"):
                     return {**off, "kind": kind, "label": label,
                             "why": "that window has not opened yet"}
                 return {"on": True, "kind": "time", "label": label,
@@ -8845,8 +8851,40 @@ def create_app() -> FastAPI:
             sel_ = (getattr(rt_, "_chart_sel", None) or {}).get(str(coin_))
             if sel_ and str(sel_.get("kind")) == "time":
                 secs_ = int(sel_.get("a") or 0)
-                w_ = _say_window(rt_, secs_) if secs_ > 0 else {}
-                if w_ and w_.get("c"):
+                w_ = (_say_window(rt_, secs_) if secs_ > 0
+                      else {"why": "that interval keeps no window"})
+                # IT NEVER FALLS THROUGH TO A PAIR.
+                #
+                # THE BUG THIS GUARD EXISTS FOR. When the window
+                # was not available this dropped out of the `if`
+                # and carried straight on into the fused branch
+                # below -- so a 15-minute chart quietly read the
+                # 5,000x2,000 bar instead, reset when THAT bar
+                # reset, and said GOING NOWHERE because a fresh
+                # count bar has no range yet. Chris found it by
+                # watching the real candle on Ironbeam beside it.
+                #
+                # A reading that silently describes a different
+                # series is worse than no reading at all, so this
+                # says what it could not read and stops.
+                if not (w_ and w_.get("c")):
+                    why_ = str((w_ or {}).get("why") or "")
+                    lbl_ = str(sel_.get("label") or "")
+                    return {
+                        "state": "", "way": "", "word": "",
+                        "say": (f"waiting on the {lbl_} candle"
+                                + (f" -- {why_}" if why_ else "")),
+                        "ticks": 0.0, "range": 0.0, "off": 0.0,
+                        "at": "", "building": False, "bar_ts": 0.0,
+                        "lower": _say_lower(rt_, s_),
+                        "lower2": _say_lower(rt_, s_,
+                                             "say_tick_bar_2", 2000),
+                        "pair": {"on": False,
+                                 "why": "the chart is the timeframe"},
+                        "anchor": {}, "steps": [],
+                        "strip": _strip_read(rt_, coin_),
+                        "why": why_}
+                if w_.get("c"):
                     rows = [{"ts": float(w_.get("start_ts") or 0.0),
                              "o": w_["o"], "h": w_["h"], "l": w_["l"],
                              "c": w_["c"],
@@ -8857,6 +8895,14 @@ def create_app() -> FastAPI:
                              "close_reason": ""}]
                     out_ = _fsay.read(rows)
                     return {**out_,
+                            # WHAT IT ACTUALLY READ. When this said
+                            # GOING NOWHERE there was no way to tell
+                            # from the screen whether the candle was
+                            # flat or the reading was of something
+                            # else entirely -- which it was.
+                            "tf_bar": {**w_, "period_s": secs_,
+                                       "label": str(sel_.get("label")
+                                                    or "")},
                             "lower": _say_lower(rt_, s_),
                             "lower2": _say_lower(rt_, s_,
                                                  "say_tick_bar_2", 2000),
@@ -8975,8 +9021,9 @@ def create_app() -> FastAPI:
                 pair_ = _tfo.read(
                     rows_tf, p_,
                     state=str(out_.get("state") or ""),
-                    tf_dir=(win.get("dir", "") if win else None))
-                if win:
+                    tf_dir=(win.get("dir", "")
+                            if win.get("c") else None))
+                if win.get("c"):
                     pair_["tf_bar"] = win
                     # EACH BLOCK FROM ITS OWN OPEN, behind its
                     # own switch. The window IS the block, so

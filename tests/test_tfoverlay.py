@@ -2571,3 +2571,143 @@ class TestTheTrailIsThisBlockOnly:
             assert p["ts"] < start + 900.0, (p, start)
         # AND IT CANNOT BE MORE MINUTES THAN A BLOCK HOLDS.
         assert sum(p["bars"] for p in st) <= 15, st
+
+
+class TestATimeChartNeverReadsAPair:
+    """THE BUG THIS CLASS EXISTS FOR.
+
+    When the clock window was not available, the time branch fell
+    out of its `if` and carried straight on into the fused branch.
+    So a 15-minute chart quietly read the 5,000x2,000 bar instead:
+    it reset when THAT bar reset, and said GOING NOWHERE because a
+    fresh count bar has no range yet.
+
+    Chris found it by watching the real candle on Ironbeam beside
+    it -- nothing on the screen could have told him, which is the
+    part that matters. A reading that silently describes a
+    different series is worse than no reading.
+    """
+
+    @staticmethod
+    def _tape(monkeypatch, windows=True):
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from liqmap.fusedbar import FusedBars
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        if windows:
+            tape.clockwins = {p: ClockWindows(period_s=p)
+                              for p in (60.0, 300.0, 900.0)}
+            tape.clockwin = tape.clockwins[900.0]
+        # A FUSED SERIES THAT IS PLAINLY DOING SOMETHING, so a
+        # reading of it could not be mistaken for silence.
+        b = FusedBars(tick_target=400, ofi_target=1)
+        tape.fusedbars = {(5_000, 2_000): b}
+        tick = 250_000_000
+        base = 6_300_000.0
+        for i in range(2130):
+            px = 6800.0 + i * 0.03
+            raw = int(px * 1e9)
+            tape.offer(_Rec(int((base + i * 0.2) * 1e9), raw, 2.0, "B",
+                            raw, raw + tick, 100, 100))
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    def _read(self, client, interval="15m"):
+        H = {"Authorization": "Bearer t0ken"}
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": interval,
+                           "bars": 200}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        return (d.get("journal") or {}).get("chartsay") or {}
+
+    def test_with_a_window_it_reads_the_time_candle(self, client,
+                                                    monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        cs = self._read(client)
+        cur = tape.clockwins[900.0].current
+        assert cs["bar_ts"] == float(cur.start_ts), cs
+        bar = cs.get("tf_bar") or {}
+        assert bar.get("period_s") == 900 and bar.get("label") == "15m"
+        assert bar.get("o") == float(cur.last_open), bar
+
+    def test_without_a_window_it_refuses_rather_than_reading_a_pair(
+            self, client, monkeypatch):
+        """THE EXACT FAILURE. No clock windows at all, a fused
+        series busily printing beside it -- and the reading must
+        NOT become that series."""
+        _rt, tape = self._tape(monkeypatch, windows=False)
+        tape.clockwins = None
+        tape.clockwin = None
+        cs = self._read(client)
+        assert cs.get("word") == "", cs
+        assert "waiting on the 15m candle" in str(cs.get("say")), cs
+        # AND IT IS NOT THE FUSED BAR'S READING.
+        live = [r for r in tape.fusedbars[(5_000, 2_000)].rows(
+            limit=2, include_live=True)
+            if not str(r.get("close_reason") or "")]
+        if live:
+            assert cs.get("bar_ts") != live[-1].get("ts"), cs
+
+    def test_the_reading_never_carries_a_fused_bars_timestamp(
+            self, client, monkeypatch):
+        """`bar_ts` drives the chirp. On a time chart it has to be
+        the window's start -- a fused bar's timestamp there is
+        what made it 'reset at the same exact time'."""
+        _rt, tape = self._tape(monkeypatch)
+        cs = self._read(client)
+        # THE LIVE FUSED BAR is the one a fall-through would have
+        # read. The fixture's tape begins exactly on a 15-minute
+        # boundary, so the FIRST fused bar legitimately shares the
+        # window's start -- comparing against all of them failed
+        # on that coincidence rather than on the behaviour.
+        live = [r["ts"] for r in tape.fusedbars[(5_000, 2_000)].rows(
+            limit=2, include_live=True)
+            if not str(r.get("close_reason") or "")]
+        assert live, "the fixture has no live fused bar"
+        assert cs["bar_ts"] != live[-1], (cs["bar_ts"], live)
+        assert cs["bar_ts"] == float(
+            tape.clockwins[900.0].current.start_ts)
+
+    def test_a_pair_chart_still_reads_the_pair(self, client,
+                                               monkeypatch):
+        """The guard must not capture the count charts."""
+        _rt, tape = self._tape(monkeypatch)
+        cs = self._read(client, "5000x2000")
+        assert cs.get("word"), cs
+        assert cs.get("tf_bar") is None, cs
+        assert cs["bar_ts"] != float(
+            tape.clockwins[900.0].current.start_ts)
+
+
+class TestAnEmptyWindowSaysWhy:
+    """An empty dict is indistinguishable from "the candle is
+    flat". Telling those apart is the difference between a
+    reading and a guess, and it is what made the fall-through
+    invisible for as long as it was."""
+
+    def test_no_window_at_all_is_named(self, client, monkeypatch):
+        from tests.test_tfoverlay import TestATimeChartNeverReadsAPair as T
+
+        _rt, tape = T._tape(monkeypatch, windows=False)
+        tape.clockwins = None
+        tape.clockwin = None
+        cs = T()._read(client)
+        assert cs.get("why"), cs
+        assert "window" in str(cs.get("say")), cs
+
+    def test_a_usable_window_carries_no_why(self, client, monkeypatch):
+        from tests.test_tfoverlay import TestATimeChartNeverReadsAPair as T
+
+        T._tape(monkeypatch)
+        cs = T()._read(client)
+        assert not cs.get("why"), cs
+        assert cs.get("word"), cs
