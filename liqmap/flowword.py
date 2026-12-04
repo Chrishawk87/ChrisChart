@@ -24,25 +24,45 @@ SO THE WORD COMES OFF THE FLOW INSTEAD. No price enters this
 module anywhere. There is no open in it, no close, no high, no
 low, and so nothing a wick can move.
 
-TWO MEASUREMENTS, AND THEY HAVE TO AGREE.
+THE BOOK DECIDES, BECAUSE THE BOOK IS WHAT COLOURS THE BAR.
 
     the book    `net_ofi`, through the engine's own `ofi_side`,
                 so "the book has committed" means here exactly
-                what it means in the rule.
+                what it means in the rule. THIS IS THE WORD.
     the tape    signed aggressor volume as a share of the volume
-                that had a side at all.
+                that had a side at all. Reported, never decisive.
 
-Agreeing, they are the word. Disagreeing, the word is NOWHERE --
-and that is the honest reading, not a cop-out: a bar whose book
-leans one way while the tape leans the other is the wicky bar. It
-is what two-way trade looks like from the inside, and it is the
-bar that was being called UP or DOWN on the accident of where its
-close fell.
+THE FIRST VERSION OF THIS REQUIRED BOTH TO AGREE, AND THAT WAS
+WRONG TWICE OVER.
 
-AND IT SAYS WHY IT SAID NOWHERE. Three readings on this panel
-have now gone quiet in a way that could not be told apart from
-the candle being quiet. NOWHERE here always carries the reason:
-flat book, balanced tape, or the two fighting.
+Wrong once because `FusedBar.direction` IS the OFI sign -- Chris's
+own rule, and what paints the candle green or red. A headline
+stricter than the candle beside it says NOWHERE over a green bar,
+which is not a careful reading, it is two answers to one question.
+
+Wrong twice because of the band it used. The tape's threshold was
+borrowed from `delta.py`, where 0.15 is applied to delta scaled
+against EXPECTED volume. Applied instead to a raw share of the
+bar's own sided volume it demands that aggressors outweigh each
+other by 15% across the whole bar -- which a 10,000x4,000 bar,
+spanning minutes and averaging over every regime inside them,
+almost never does. The result was a reading that went grey most
+often on the longest bar, and Chris trades the longest bar:
+"when a 10,000x4,000 candle finds its direction it stays grey
+and dont turn red or green even though the 10,000x4000 OFI is
+incredibly accurate".
+
+SO NOWHERE NOW MEANS ONE THING ONLY: the book has not committed.
+That is a real state and a rare one -- the opening of a bar,
+before the accumulator has cleared its band -- rather than a
+verdict on a disagreement.
+
+THE TAPE IS STILL MEASURED and still rides in the payload beside
+the word, so a bar whose aggressors are pulling against the book
+can be seen. It just does not get a vote. Its band is still the
+borrowed 0.15 and is still too strict for this measure; what it
+should be is a question for Chris's own flow data, not for
+another guess here.
 
 IT WORKS ON ALL THREE KINDS, because all three carry the flow:
 
@@ -168,16 +188,13 @@ def read(src, band: float = OFI_BAND, prev: str = "") -> dict:
            "ofi": _n(src.get("net_ofi", src.get("ofi"))),
            "delta": _n(src.get("delta"))}
 
-    if book and tape and book == tape:
+    if book:
+        # THE TAPE CANNOT VETO IT. It is returned in `tape` above,
+        # disagreement and all, for anything that wants to look --
+        # but the word is the same rule that painted the candle,
+        # so the two can never contradict each other.
         return {**out, "word": book.upper(), "way": book, "why": ""}
 
-    # NOWHERE, AND WHICH OF THE THREE WAYS.
-    if book and tape:
-        why = f"the book is {book} and the tape is {tape}"
-    elif book:
-        why = "the tape is balanced"
-    elif tape:
-        why = "the book has not committed"
-    else:
-        why = "neither the book nor the tape has taken a side"
-    return {**out, "word": "NOWHERE", "way": "", "why": why}
+    # THE ONLY NOWHERE THERE IS.
+    return {**out, "word": "NOWHERE", "way": "",
+            "why": "the book has not committed"}

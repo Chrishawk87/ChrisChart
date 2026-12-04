@@ -93,7 +93,8 @@ class TestThePainterObeysTheServer:
 
 class TestTheServerReadsThisBarsFlow:
     @staticmethod
-    def _bars(tape, seed, lean=0.5, drift=0.5, pair=(5_000, 2_000)):
+    def _bars(tape, seed, lean=0.5, drift=0.5, n=3000, move=0.45,
+              pair=(5_000, 2_000)):
         """A real `FusedBars`, fed real touches and prints.
 
         `lean` AND `drift` ARE SEPARATE ON PURPOSE. A coin-flip
@@ -115,9 +116,9 @@ class TestTheServerReadsThisBarsFlow:
         px = 6800 * tick * 4
         t = 0.0
         bid = ask = 300
-        for _ in range(3000):
+        for _ in range(n):
             t += 0.25
-            if rnd.random() < 0.45:
+            if rnd.random() < move:
                 px += tick if rnd.random() < drift else -tick
             if rnd.random() < lean:
                 bid = min(900, bid + rnd.randint(1, 20))
@@ -151,19 +152,28 @@ class TestTheServerReadsThisBarsFlow:
     # route rather than asserted about in the abstract.
     BOUGHT = {"lean": 0.80, "drift": 0.62}
     SOLD = {"lean": 0.20, "drift": 0.38}
-    BALANCED = {"lean": 0.50, "drift": 0.50}
-    # The tape buys while price walks down, so the book ends one
-    # way and the aggressors the other.
+    # The tape buys while price walks down, so the aggressors end
+    # up pulling against the book. The word follows the book.
     FIGHTING = {"lean": 0.80, "drift": 0.34}
+    # EARLY IN A BAR: few events and a nearly still price, so the
+    # accumulator is around its band and the range is under the
+    # geometry reader's minimum. Which side of the band a seed
+    # lands on is the draw, so the seeds are named with the
+    # expectation rather than assumed uniform -- seeds 1 and 3
+    # have not committed, 2 and 5 have.
+    EARLY = {"n": 80, "move": 0.004, "lean": 0.50}
+    EARLY_FLAT = (1, 3)
+    EARLY_CALLED = (2, 5)
 
-    @pytest.mark.parametrize("tape_kind,want", [
-        ("BOUGHT", "UP"), ("SOLD", "DOWN"), ("BALANCED", "NOWHERE")])
+    @pytest.mark.parametrize("tape_kind,seeds,want", [
+        ("BOUGHT", (1, 2, 3), "UP"), ("SOLD", (1, 2, 3), "DOWN"),
+        ("EARLY", EARLY_FLAT, "NOWHERE")])
     def test_each_word_reaches_the_route(self, client, monkeypatch,
-                                         tape_kind, want):
+                                         tape_kind, seeds, want):
         from tests.test_cme_panels import _cme
 
         rt, tape = _cme(monkeypatch)
-        for seed in (1, 2, 3):
+        for seed in seeds:
             b = self._bars(tape, seed, **getattr(self, tape_kind))
             cs, _ = self._ask(client, rt, b)
             assert cs.get("word") == want, (tape_kind, seed, cs)
@@ -178,8 +188,8 @@ class TestTheServerReadsThisBarsFlow:
         from tests.test_cme_panels import _cme
 
         rt, tape = _cme(monkeypatch)
-        for kind in ("BOUGHT", "SOLD", "BALANCED", "FIGHTING"):
-            for seed in (1, 2, 3):
+        for kind in ("BOUGHT", "SOLD", "FIGHTING", "EARLY"):
+            for seed in (1, 2, 3, 5):
                 b = self._bars(tape, seed, **getattr(self, kind))
                 cs, live = self._ask(client, rt, b)
                 assert live is not None, (kind, seed)
@@ -190,11 +200,11 @@ class TestTheServerReadsThisBarsFlow:
                                                    monkeypatch):
         """The whole change, asserted on the real route.
 
-        The tape is buying and price is walking down. The
-        geometry reader -- the one that wrote this headline until
-        now -- sees a close below the open and says DOWN. The
-        flow sees the book and the tape pulling against each
-        other and refuses to call it.
+        Price stands still and the book leans. The geometry
+        reader -- the one that wrote this headline until now --
+        needs a range of four ticks before it will say anything,
+        so it calls this NOWHERE. The book has committed, and the
+        candle beside it is already painted for that commitment.
 
         Without this, every other test here would pass just as
         happily against the old reader.
@@ -202,14 +212,68 @@ class TestTheServerReadsThisBarsFlow:
         from tests.test_cme_panels import _cme
 
         rt, tape = _cme(monkeypatch)
+        for seed in self.EARLY_CALLED:
+            b = self._bars(tape, seed, **self.EARLY)
+            cs, _ = self._ask(client, rt, b)
+            old = GEOMETRY.get(str(cs.get("state") or ""), "")
+            assert old == "NOWHERE", (seed, cs)
+            assert cs.get("word") in ("UP", "DOWN"), (seed, cs)
+            assert cs.get("way") == cs["word"].lower(), cs
+
+    def test_the_tape_cannot_veto_the_book(self, client, monkeypatch):
+        """The bug Chris reported, on the real route.
+
+        The aggressors are buying while price walks down, so the
+        book and the tape end up on opposite sides. The old rule
+        went grey here. The candle is painted by the book, and so
+        is the word.
+        """
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
         for seed in (1, 2, 3):
             b = self._bars(tape, seed, **self.FIGHTING)
             cs, _ = self._ask(client, rt, b)
-            old = GEOMETRY.get(str(cs.get("state") or ""), "")
-            assert old == "DOWN", (seed, cs)
-            assert cs.get("word") == "NOWHERE", (seed, cs)
-            assert cs["flow"]["why"] == (
-                "the book is down and the tape is up"), cs
+            f = cs.get("flow") or {}
+            assert f.get("book") == "down", (seed, cs)
+            assert f.get("tape") == "up", (seed, cs)
+            assert cs.get("word") == "DOWN", (seed, cs)
+            assert cs.get("way") == "down", (seed, cs)
+
+    def test_the_word_never_contradicts_the_candles_colour(
+            self, client, monkeypatch):
+        """It may say less than the candle. It may never say the
+        opposite.
+
+        `FusedBar.direction` is the BARE sign of `net_ofi`, with
+        no band at all, while the word goes through `ofi_side`
+        and its band. So in the first part of a bar, before the
+        accumulator has cleared it, the candle already carries a
+        faint colour and the word is still NOWHERE.
+
+        THAT ASYMMETRY IS DELIBERATE, AND IT ONLY GOES ONE WAY.
+        Withholding a word over a barely-tinted fresh bar is a
+        reading being careful. Printing UP over a red one is the
+        panel disagreeing with itself, which is what sent Chris
+        looking in the first place, and it is what this forbids.
+        """
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        seen = set()
+        for kind in ("BOUGHT", "SOLD", "FIGHTING", "EARLY"):
+            for seed in (1, 2, 3, 5):
+                b = self._bars(tape, seed, **getattr(self, kind))
+                cs, live = self._ask(client, rt, b)
+                colour = str(live.get("dir") or "")
+                word = str(cs.get("word") or "")
+                seen.add(word)
+                if word in ("UP", "DOWN"):
+                    assert word == colour.upper(), (kind, seed, cs)
+        # AND THE FIXTURE REACHED BOTH SIDES. A sweep that only
+        # ever produced NOWHERE would satisfy every line above
+        # without testing the thing they are about.
+        assert {"UP", "DOWN", "NOWHERE"} <= seen, seen
 
     def test_the_books_hold_is_carried_between_polls(self, client,
                                                      monkeypatch):
@@ -311,7 +375,7 @@ class TestTheServerReadsThisBarsFlow:
         assert live is not None, "no live bar -- this proves nothing"
         assert not live.get("c"), live
         # The flow on it WOULD have an opinion, which is the point.
-        assert flowword.read(live)["word"] == "NOWHERE"
+        assert flowword.read(live)["word"] in ("UP", "DOWN")
 
         cs, _ = self._ask(client, rt, b)
         assert cs.get("word") == "", cs
@@ -322,7 +386,7 @@ class TestTheServerReadsThisBarsFlow:
         from tests.test_cme_panels import _cme
 
         rt, tape = _cme(monkeypatch)
-        for kind in ("BOUGHT", "BALANCED", "FIGHTING"):
+        for kind in ("BOUGHT", "EARLY", "FIGHTING"):
             b = self._bars(tape, 7, **getattr(self, kind))
             cs, _ = self._ask(client, rt, b)
             f = cs.get("flow") or {}
@@ -337,7 +401,7 @@ class TestTheServerReadsThisBarsFlow:
         from tests.test_cme_panels import _cme
 
         rt, tape = _cme(monkeypatch)
-        for kind in ("BOUGHT", "SOLD", "BALANCED", "FIGHTING"):
+        for kind in ("BOUGHT", "SOLD", "FIGHTING", "EARLY"):
             b = self._bars(tape, 5, **getattr(self, kind))
             cs, _ = self._ask(client, rt, b)
             w, way = cs.get("word"), cs.get("way")

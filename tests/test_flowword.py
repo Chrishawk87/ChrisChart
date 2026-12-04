@@ -134,10 +134,10 @@ def test_the_gate_uses_the_size_and_not_the_count():
     """
     row = {"net_ofi": 900, "ofi_target": 2000, "delta": 1.0,
            "buy": 1.0, "sell": 0.0, "unknown": 3, "unknown_size": 9000.0}
-    out = read(row)
-    assert out["tape"] == ""
-    assert out["word"] == "NOWHERE"
-    assert out["why"] == "the tape is balanced"
+    assert read(row)["tape"] == ""
+    # By the COUNT it would have read "up" -- one sided print
+    # against three unsided ones is a share of 0.25.
+    assert tape_side(buy=1.0, sell=0.0, unknown=3) == "up"
 
 
 # --------------------------------------------------------------
@@ -196,39 +196,59 @@ def test_both_down_is_down():
     assert out["way"] == "down"
 
 
-def test_the_book_and_the_tape_fighting_is_nowhere():
+def test_the_book_wins_when_the_tape_disagrees():
+    """The tape is reported, not obeyed.
+
+    The candle is painted by the OFI sign. A word that went
+    NOWHERE here would be contradicting the bar it sits beside.
+    """
     out = read(_row(net_ofi=-900))
-    assert out["word"] == "NOWHERE"
-    assert out["way"] == ""
-    assert "book is down" in out["why"]
-    assert "tape is up" in out["why"]
+    assert out["word"] == "DOWN"
+    assert out["way"] == "down"
+    assert out["book"] == "down"
+    assert out["tape"] == "up"
+    assert out["why"] == ""
 
 
-def test_a_balanced_tape_is_nowhere_and_says_so():
+def test_a_balanced_tape_does_not_stop_the_word():
+    """The bug Chris hit: grey on a bar the book had called.
+
+    A 10,000x4,000 bar averages over minutes of two-way trade and
+    its whole-bar imbalance rarely clears the tape's band -- so
+    requiring the tape here greyed out the longest bar, which is
+    the one he trades.
+    """
     out = read(_row(buy=500.0, sell=500.0))
-    assert out["word"] == "NOWHERE"
-    assert out["why"] == "the tape is balanced"
+    assert out["word"] == "UP"
+    assert out["tape"] == ""
 
 
 def test_an_uncommitted_book_is_nowhere_and_says_so():
     out = read(_row(net_ofi=0))
     assert out["word"] == "NOWHERE"
     assert out["why"] == "the book has not committed"
+    # AND IT CARRIES NO SIDE. `way` is what colours the headline,
+    # so a NOWHERE with a side on it paints green or red -- a
+    # direction on the one word that exists to withhold one.
+    assert out["way"] == ""
 
 
-def test_neither_side_is_its_own_reason():
-    out = read(_row(net_ofi=0, buy=500.0, sell=500.0))
-    assert out["word"] == "NOWHERE"
-    assert out["why"] == "neither the book nor the tape has taken a side"
-
-
-def test_nowhere_always_carries_a_reason():
-    """Quiet reader and quiet candle have to be tellable apart."""
-    for row in (_row(net_ofi=-900), _row(buy=500.0, sell=500.0),
-                _row(net_ofi=0), _row(net_ofi=0, buy=5.0, sell=5.0)):
+def test_nowhere_is_the_book_and_only_the_book():
+    """Whatever the tape is doing, it is the same single reason."""
+    for row in (_row(net_ofi=0), _row(net_ofi=0, buy=500.0, sell=500.0),
+                _row(net_ofi=0, buy=900.0, sell=100.0),
+                _row(net_ofi=0, buy=100.0, sell=900.0)):
         out = read(row)
         assert out["word"] == "NOWHERE"
-        assert out["why"]
+        assert out["why"] == "the book has not committed"
+
+
+def test_a_committed_book_is_never_nowhere():
+    """No tape at all, inside the band or outside it."""
+    for tape in ({"buy": 0.0, "sell": 0.0},
+                 {"buy": 500.0, "sell": 500.0},
+                 {"buy": 1.0, "sell": 0.0, "unknown_size": 9_000.0}):
+        assert read(_row(**tape))["word"] == "UP"
 
 
 def test_a_word_never_carries_a_reason():
