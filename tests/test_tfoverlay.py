@@ -2807,28 +2807,10 @@ class TestTheHeadlineNamesTheRightDirection:
     @staticmethod
     def _bar(tape, up: bool, pullback: bool):
         """A live fused bar going one way, optionally off its
-        extreme.
-
-        THE TICK TARGET IS WHAT KEEPS IT OPEN. A fused bar closes
-        only when BOTH legs are met, so one unreachable target is
-        enough -- and it has to be this one. With the OFI target
-        set to ten million as well, the book's band was a million
-        contracts and the accumulator could never clear it, so
-        the bar was permanently uncommitted: not a quiet bar, an
-        unreadable one.
-
-        AND THE AGGRESSOR SIDE FOLLOWS THE PRICE. Every print
-        here used to be a buy whichever way the candle went,
-        which no tape has ever done. It did not matter while the
-        headline was read off the close; it matters now that the
-        headline is read off the flow, and a falling candle that
-        was being bought all the way down is the one case the
-        reader is RIGHT to refuse. The fixture was the thing
-        that was wrong.
-        """
+        extreme. Targets high enough that it never closes."""
         from liqmap.fusedbar import FusedBars
 
-        b = FusedBars(tick_target=10_000_000, ofi_target=2_000)
+        b = FusedBars(tick_target=10_000_000, ofi_target=10_000_000)
         t, px = 0.0, 6800.0
         step = 0.1 if up else -0.1
         for _ in range(250):
@@ -2836,7 +2818,7 @@ class TestTheHeadlineNamesTheRightDirection:
             px += step
             b.on_book(t, int(px * 1e9), 100,
                       int(px * 1e9) + 250_000_000, 100)
-            b.on_trade(t, px, 2.0, "B" if up else "A")
+            b.on_trade(t, px, 2.0, "B")
         if pullback:
             # DEEP ENOUGH TO LEAVE THE EDGE BAND. The reader calls
             # a close within a quarter of the range of the extreme
@@ -2848,9 +2830,7 @@ class TestTheHeadlineNamesTheRightDirection:
                 px -= step
                 b.on_book(t, int(px * 1e9), 100,
                           int(px * 1e9) + 250_000_000, 100)
-                # The retrace is traded the other way too, which
-                # is what a pullback is.
-                b.on_trade(t, px, 2.0, "A" if up else "B")
+                b.on_trade(t, px, 2.0, "A")
         tape.fusedbars = {(5_000, 2_000): b}
         return b
 
