@@ -7225,6 +7225,7 @@ def create_app() -> FastAPI:
                                   "building": False, "lower": {},
                                   "lower2": {}, "pair": {},
                                   "anchor": {}, "strip": {},
+                                  "steps": [],
                                   "why": f"{type(exc).__name__}: {exc}"}}
 
         # AND AT THE TOP LEVEL AS WELL, THE SAME OBJECT.
@@ -8411,6 +8412,65 @@ def create_app() -> FastAPI:
         except Exception as exc:                        # noqa: BLE001
             return {**blank, "why": f"{type(exc).__name__}"}
 
+    def _say_tf_secs(s_) -> int:
+        """Which period the trail describes, or zero for none."""
+        for attr in ("say_tick_bar", "say_tick_bar_2"):
+            v = int(getattr(s_, attr, 0) or 0)
+            if v < 0:
+                return -v
+        return 0
+
+    def _say_steps(rt_, secs: int) -> list:
+        """The states this block has moved through, in order.
+
+        BUILT FROM THE ONE-MINUTE WINDOWS INSIDE IT. They are the
+        engine's own, clock-aligned by construction, and already
+        in memory -- so the trail is derived rather than
+        remembered, and there is no sampled history that can drift
+        out of step with the candle it describes.
+
+        A ONE-MINUTE BLOCK HAS NO STEPS and says so by being
+        empty: there is nothing inside a minute to walk.
+        """
+        if int(secs) <= 60:
+            return []
+        try:
+            from . import fusedsay as _fs3
+            from . import tfoverlay as _tfo
+
+            w = _say_window(rt_, int(secs)) or {}
+            start = float(w.get("start_ts") or 0.0)
+            if start <= 0:
+                return []
+            cw = _windows_for(rt_, 60.0)
+            if cw is None:
+                return []
+            got = list(getattr(cw, "done", []) or [])
+            cur = getattr(cw, "current", None)
+            if cur is not None:
+                got.append(cur)
+            mins = []
+            for m in got:
+                try:
+                    d = m.to_dict()
+                except Exception:                       # noqa: BLE001
+                    continue
+                ts = float(d.get("start_ts") or 0.0)
+                # INSIDE THIS BLOCK ONLY. The trail is about the
+                # candle in progress, not about the hour.
+                if ts < start or ts >= start + float(secs):
+                    continue
+                if not d.get("last_close"):
+                    continue
+                mins.append({"ts": ts, "o": d.get("last_open"),
+                             "h": d.get("last_high"),
+                             "l": d.get("last_low"),
+                             "c": d.get("last_close")})
+            mins.sort(key=lambda m: m["ts"])
+            return _tfo.steps(mins, int(secs), read=_fs3.read)
+        except Exception:                               # noqa: BLE001
+            return []
+
     def _say_lower(rt_, s_, attr: str = "say_tick_bar",
                    default: int = 1000) -> dict:
         """The tick candle shown beside the reading, and its colour.
@@ -8448,12 +8508,37 @@ def create_app() -> FastAPI:
         if tb < 0:
             secs = -tb
             try:
-                w = _say_window(rt_, secs) or {}
+                from . import fusedsay as _fs2
                 from . import tfoverlay as _tfo
 
+                w = _say_window(rt_, secs) or {}
+                # THE SAME FOUR WORDS THE HEADLINE GIVES THE PAIR.
+                #
+                # Chris: "i want the 15 to read just like it does
+                # on the pair up pulling back down pulling back,
+                # up or down".
+                #
+                # `fusedsay.read` wants an open, a high, a low and
+                # a close and does not care what closed the bar,
+                # so the 15-minute candle gets GOING DOWN and
+                # DOWN, PULLING BACK exactly as a fused bar does
+                # -- one reader, one vocabulary, and no second
+                # idea of what a pullback is.
+                r = {}
+                if w.get("c"):
+                    r = _fs2.read([{
+                        "ts": float(w.get("start_ts") or 0.0),
+                        "o": w["o"], "h": w["h"], "l": w["l"],
+                        "c": w["c"], "close_reason": ""}])
                 return {"per_bar": tb, "label": _tfo.label(secs),
                         "tf": True,
-                        "dir": str(w.get("dir") or ""),
+                        # `way` IS THE DIRECTION, not the state --
+                        # a pullback off a high is still an up
+                        # candle and is coloured as one.
+                        "dir": str(r.get("way") or w.get("dir") or ""),
+                        "state": str(r.get("state") or ""),
+                        "word": str(r.get("word") or ""),
+                        "off": float(r.get("off") or 0.0),
                         "prints": int(w.get("trades") or 0)}
             except Exception as exc:                    # noqa: BLE001
                 return {"per_bar": tb, "label": "", "tf": True,
@@ -8784,7 +8869,9 @@ def create_app() -> FastAPI:
                                 "the chart is the timeframe")},
                             "anchor": (
                                 _tfo_anchor(rt_, s_, w_)),
-                            "strip": _strip_read(rt_, coin_)}
+                            "strip": _strip_read(rt_, coin_),
+                            "steps": _say_steps(
+                                rt_, _say_tf_secs(s_) or secs_)}
 
             if books:
                 # THE PAIR THE CHART IS SHOWING, FIRST.
@@ -8914,12 +9001,18 @@ def create_app() -> FastAPI:
                     "lower2": _say_lower(rt_, s_, "say_tick_bar_2",
                                          2000),
                     "pair": pair_, "anchor": anchor_,
-                    "strip": _strip_read(rt_, coin_)}
+                    "strip": _strip_read(rt_, coin_),
+                    # THE TRAIL, for whichever reader is on a
+                    # timeframe. First one wins: two trails for
+                    # two periods is two things to read where he
+                    # asked for one.
+                    "steps": _say_steps(rt_, _say_tf_secs(s_))}
         except Exception as exc:                        # noqa: BLE001
             return {"say": "", "word": "", "state": "", "way": "",
                     "off": 0.0, "bar_ts": 0.0, "building": False,
                     "lower": {}, "lower2": {}, "pair": {},
                     "anchor": {}, "strip": {},
+                    "steps": [],
                     "why": f"{type(exc).__name__}: {exc}"}
 
     def _fused_gate(rt_, pair: tuple[int, int] | None = None,
@@ -21652,9 +21745,21 @@ function paintChartSay(d) {
       + '<span class="thin">'
       + esc(L.label || (Number(L.per_bar).toLocaleString() + 'T'))
       + '</span> '
-      + (L.dir
-          ? '<b class="' + lcls + '">' + esc(L.dir).toUpperCase() + '</b>'
-          : '<b style="color:var(--dim)">&mdash;</b>')
+      /* THE FOUR WORDS WHERE THERE ARE FOUR WORDS. A timeframe
+         cell reads like the headline -- GOING DOWN, DOWN PULLING
+         BACK -- and a tick cell still reads UP or DOWN, which is
+         all its own reader has ever said. Pulling back is dimmed
+         rather than recoloured, so it is not mistaken for the
+         opposite direction at a glance. */
+      + (L.word
+          ? '<b class="' + lcls + '"'
+            + (String(L.state || '').indexOf('pullback') >= 0
+                ? ' style="opacity:.75"' : '')
+            + '>' + esc(L.word) + '</b>'
+          : L.dir
+              ? '<b class="' + lcls + '">' + esc(L.dir).toUpperCase()
+                + '</b>'
+              : '<b style="color:var(--dim)">&mdash;</b>')
       + '</span>';
   };
   /* THE TIME CANDLE'S VERDICT FOR THE PAIR HE HAS SELECTED.
@@ -21706,6 +21811,37 @@ function paintChartSay(d) {
 
      ITS OWN LINE. Run onto the headline it would read as one
      sentence about the bar, and these are about the block. */
+  /* THE STATES THE BLOCK HAS MOVED THROUGH.
+
+     Chris, asked what "step by step" meant: the sequence within
+     the candle -- GOING UP, then UP PULLING BACK, then GOING UP
+     -- so the swings it has already made are visible rather than
+     only where it ended up. His edge is catching those swings;
+     the headline alone only ever shows the last one.
+
+     THE CURRENT STATE IS THE LAST AND IS NOT DIMMED. The ones
+     behind it happened and are history, which is what the arrows
+     and the fading say. */
+  const ST = c.steps || [];
+  const stepLine = ST.length
+    ? '<div class="thin" style="margin-top:5px;line-height:1.6">'
+      + ST.map((p, i) => {
+          const last = i === ST.length - 1;
+          const cl = p.way === 'up' ? 'long'
+                   : p.way === 'down' ? 'short' : '';
+          const back = String(p.state || '').indexOf('pullback') >= 0;
+          const dim = last ? 1 : 0.5;
+          return (i ? '<span style="opacity:.45"> &rarr; </span>' : '')
+            + '<b class="' + cl + '" style="opacity:'
+            + (back ? dim * 0.8 : dim) + '">' + esc(p.word) + '</b>'
+            + (Number(p.bars) > 1
+                ? '<span style="opacity:' + (dim * 0.6) + '"> '
+                  + Number(p.bars) + 'm</span>'
+                : '');
+        }).join('')
+      + '</div>'
+    : '';
+
   const A = c.anchor || {};
   const sgn = (n) => (Number(n) > 0 ? '+' : '') + Number(n).toFixed(0);
   /* Minutes and seconds, because 288 is a number you have to
@@ -21776,6 +21912,7 @@ function paintChartSay(d) {
           + '</span>'
         : '')
     + lower
+    + stepLine
     + anchorLine;
 }
 

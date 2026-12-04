@@ -2320,3 +2320,254 @@ class TestAReaderCanBeATimeframe:
         assert 'class="short">DOWN' in out, out
         # NOT "-900T" -- the label is what names it.
         assert "-900" not in out, out
+
+
+def _m(ts, o, h, l, c):
+    return {"ts": float(ts), "o": o, "h": h, "l": l, "c": c}
+
+
+class TestTheStatesTheBlockMovedThrough:
+    """Chris, asked what "step by step" meant: the sequence of
+    states within the candle -- "GOING UP, UP PULLING BACK, GOING
+    UP" -- so the swings it has already made are visible rather
+    than only where it ended up."""
+
+    UP_BACK_UP = [_m(0, 6800, 6803, 6800, 6803),
+                  _m(60, 6803, 6806, 6802, 6806),
+                  _m(120, 6806, 6807, 6801, 6802),
+                  _m(180, 6802, 6803, 6800, 6801),
+                  _m(240, 6801, 6809, 6801, 6809)]
+
+    @staticmethod
+    def _read():
+        from liqmap import fusedsay
+
+        return fusedsay.read
+
+    def test_it_reports_the_turns(self):
+        out = tf.steps(self.UP_BACK_UP, 900, read=self._read())
+        assert [p["word"] for p in out] == [
+            "GOING UP", "UP, PULLING BACK", "GOING UP"], out
+
+    def test_consecutive_repeats_collapse(self):
+        """A candle reading GOING UP for eleven minutes is one
+        step, not eleven -- the trail is the turns, and leaving
+        the repeats in buries them."""
+        out = tf.steps(self.UP_BACK_UP, 900, read=self._read())
+        assert [p["bars"] for p in out] == [2, 2, 1], out
+        assert len(out) == 3
+
+    def test_the_open_never_moves(self):
+        """Every step is the same question asked earlier: what is
+        THIS candle doing. Reading each minute standalone would
+        answer a different question at every step."""
+        out = tf.steps([_m(0, 6800, 6805, 6800, 6805),
+                        _m(60, 6805, 6810, 6805, 6810),
+                        # This minute FALLS, and the block is
+                        # still well above its own open -- so the
+                        # candle is pulling back, not going down.
+                        _m(120, 6810, 6810, 6803, 6804)],
+                       900, read=self._read())
+        assert out[0]["word"] == "GOING UP"
+        assert out[-1]["word"] == "UP, PULLING BACK", out
+        assert out[-1]["way"] == "up", out
+
+    def test_a_steady_candle_is_one_step(self):
+        out = tf.steps([_m(i * 60, 6800 + i, 6801 + i, 6800 + i,
+                           6801 + i) for i in range(8)],
+                       900, read=self._read())
+        assert len(out) == 1, out
+        assert out[0]["bars"] == 8
+
+    def test_each_step_carries_when_it_began(self):
+        out = tf.steps(self.UP_BACK_UP, 900, read=self._read())
+        assert [p["ts"] for p in out] == [0.0, 120.0, 240.0], out
+        assert out[0]["until"] == 60.0, out
+
+    def test_junk_minutes_are_skipped(self):
+        out = tf.steps([{"ts": 0}, None, "x",
+                        _m(60, 6800, 6803, 6800, 6803)],
+                       900, read=self._read())
+        assert len(out) == 1 and out[0]["word"] == "GOING UP"
+
+    def test_nothing_in_means_nothing_out(self):
+        assert tf.steps([], 900, read=self._read()) == []
+        assert tf.steps(None, 900, read=self._read()) == []
+        assert tf.steps(self.UP_BACK_UP, 900, read=None) == []
+
+
+class TestTheTrailReachesTheRouteAndTheScreen:
+
+    @staticmethod
+    def _tape(monkeypatch):
+        from tests.test_tfoverlay import TestTheStripFollowsTheChart as S
+        return S._tape(monkeypatch)
+
+    def test_a_timeframe_reader_brings_the_trail(self, client,
+                                                 monkeypatch):
+        self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=-900",
+                    headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        st = cs.get("steps")
+        assert isinstance(st, list), cs
+        assert st, "the trail is empty with a block of minutes behind it"
+        for p in st:
+            assert p["word"], p
+            assert p["state"] in ("up", "down", "up_pullback",
+                                  "down_pullback", "nowhere"), p
+
+    def test_a_tick_reader_brings_no_trail(self, client, monkeypatch):
+        """The trail is about a timeframe. Nothing is set to one,
+        so there is nothing to walk."""
+        self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=1000"
+                    "&say_tick_bar_2=2000", headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        assert cs.get("steps") == [], cs.get("steps")
+
+    def test_a_one_minute_block_has_no_steps(self, client, monkeypatch):
+        """There is nothing inside a minute to walk."""
+        self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=-60",
+                    headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        assert cs.get("steps") == [], cs.get("steps")
+
+    def test_the_trail_is_drawn(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", {"journal": {"chartsay": {
+            "word": "GOING UP", "way": "up", "state": "up", "off": 0.0,
+            "building": True, "say": "x", "bar_ts": 5.0,
+            "lower": {}, "lower2": {}, "pair": {},
+            "anchor": {"on": False}, "strip": {},
+            "steps": [
+                {"state": "up", "word": "GOING UP", "way": "up",
+                 "ts": 0.0, "until": 60.0, "bars": 2},
+                {"state": "up_pullback", "word": "UP, PULLING BACK",
+                 "way": "up", "ts": 120.0, "until": 180.0, "bars": 2},
+                {"state": "up", "word": "GOING UP", "way": "up",
+                 "ts": 240.0, "until": 240.0, "bars": 1}]}}})
+        assert out.count("GOING UP") >= 3, out
+        assert "UP, PULLING BACK" in out, out
+        assert "&rarr;" in out, out
+        assert "2m" in out, out
+
+    def test_no_trail_draws_nothing(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", {"journal": {"chartsay": {
+            "word": "GOING UP", "way": "up", "state": "up", "off": 0.0,
+            "building": True, "say": "x", "bar_ts": 5.0,
+            "lower": {}, "lower2": {}, "pair": {},
+            "anchor": {"on": False}, "strip": {}, "steps": []}}})
+        assert "&rarr;" not in out, out
+        assert "GOING UP" in out
+
+
+class TestTheRunningCandleIsReallyRunning:
+    """Every step asks what THIS candle is doing, so the high and
+    the low have to carry forward. A step that re-reads only the
+    latest minute's own extremes answers a different question and
+    the trail stops joining up."""
+
+    def test_the_high_carries_forward(self):
+        """Minute two's own high IS its close, so read alone it
+        would say GOING UP -- at the top of its range. Against the
+        candle's real high it is a pullback, which is what the
+        block is actually doing."""
+        from liqmap import fusedsay
+
+        out = tf.steps([_m(0, 6800, 6810, 6800, 6810),
+                        _m(60, 6810, 6806, 6803, 6806)],
+                       900, read=fusedsay.read)
+        assert [p["word"] for p in out] == [
+            "GOING UP", "UP, PULLING BACK"], out
+
+    def test_the_low_carries_forward(self):
+        from liqmap import fusedsay
+
+        out = tf.steps([_m(0, 6810, 6810, 6800, 6800),
+                        _m(60, 6800, 6806, 6804, 6804)],
+                       900, read=fusedsay.read)
+        assert [p["word"] for p in out] == [
+            "GOING DOWN", "DOWN, PULLING BACK"], out
+
+
+class TestTheTrailIsThisBlockOnly:
+    """The trail is about the candle in progress. Minutes from the
+    block before it belong to a candle that has already closed,
+    and walking them in would describe a bar nobody is looking
+    at."""
+
+    @staticmethod
+    def _two_blocks(monkeypatch):
+        """A tape running well over one fifteen-minute boundary."""
+        from liqmap.clockwin import ClockWindows
+        from liqmap.cme_tape import Tape
+        from liqmap.fusedbar import FusedBars
+        from tests.test_cme_panels import _Rec
+
+        rt = web_rt()
+        monkeypatch.setattr(rt, "is_cme",
+                            lambda c: str(c).upper().startswith("ES"))
+        monkeypatch.setattr(rt, "feed", None, raising=False)
+        tape = Tape(symbol="ES")
+        tape.clockwins = {p: ClockWindows(period_s=p)
+                          for p in (60.0, 300.0, 900.0)}
+        tape.clockwin = tape.clockwins[900.0]
+        tape.fusedbars = {(5_000, 2_000): FusedBars(tick_target=400,
+                                                    ofi_target=1)}
+        tick = 250_000_000
+        base = 5_400_000.0          # a 15-minute boundary exactly
+        # Thirty-five minutes: two whole blocks and part of a third.
+        for i in range(2100):
+            t = base + i          # one print a second
+            px = 6800.0 + (i % 120) * 0.25
+            raw = int(px * 1e9)
+            tape.offer(_Rec(int(t * 1e9), raw, 2.0,
+                            "B" if i % 2 else "A",
+                            raw, raw + tick, 100, 100))
+        monkeypatch.setattr(rt.ofi, "tape", tape, raising=False)
+        return rt, tape
+
+    def test_the_fixture_really_crossed_a_boundary(self, monkeypatch):
+        _rt, tape = self._two_blocks(monkeypatch)
+        assert len(tape.clockwins[900.0].done) >= 2, "only one block"
+        assert len(tape.clockwins[60.0].done) >= 20
+
+    def test_no_minute_from_an_earlier_block_is_walked(self, client,
+                                                       monkeypatch):
+        _rt, tape = self._two_blocks(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=-900",
+                    headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        st = cs.get("steps") or []
+        assert st, cs
+        start = float(tape.clockwins[900.0].current.start_ts)
+        for p in st:
+            assert p["ts"] >= start, (p, start)
+            assert p["ts"] < start + 900.0, (p, start)
+        # AND IT CANNOT BE MORE MINUTES THAN A BLOCK HOLDS.
+        assert sum(p["bars"] for p in st) <= 15, st

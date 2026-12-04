@@ -262,6 +262,64 @@ def _state_of(last_row: dict, state: str) -> str:
 TICK = 0.25
 
 
+def steps(minutes: list | None, period_s: int | float,
+          read=None) -> list[dict]:
+    """The states the block has moved THROUGH, in order.
+
+    Chris, asked what "step by step" meant: the sequence of states
+    within the candle -- "GOING UP, UP PULLING BACK, GOING UP" --
+    so the swings the candle has already made are visible rather
+    than only where it ended up.
+
+    IT IS THE RUNNING CANDLE, NOT EACH MINUTE ON ITS OWN. The open
+    is the block's open and never moves; the high, the low and the
+    close accumulate. So every step is the same question the
+    headline asks -- what is this candle doing -- asked at an
+    earlier moment. Reading each minute standalone would answer a
+    different question at every step and the trail would not join
+    up.
+
+    CONSECUTIVE REPEATS COLLAPSE. A candle that reads GOING UP for
+    eleven minutes is one step, not eleven; the trail is the
+    turns, and leaving the repeats in buries them.
+
+    `read` IS INJECTED so this file does not import the reader and
+    the reader does not import this one. In the engine it is
+    always `fusedsay.read`; there is no second vocabulary.
+    """
+    ms = [m for m in (minutes or ()) if isinstance(m, dict)]
+    if not ms or read is None:
+        return []
+    o = h = lo = c = 0.0
+    out: list[dict] = []
+    for m in ms:
+        mo, mh, ml, mc = (_n(m.get("o")), _n(m.get("h")),
+                          _n(m.get("l")), _n(m.get("c")))
+        if mo <= 0 or mc <= 0:
+            continue
+        if o <= 0:
+            o, h, lo = mo, mh or mo, ml or mo
+        h = max(h, mh or mc)
+        lo = min(lo, ml or mc) if lo > 0 else (ml or mc)
+        c = mc
+        r = read([{"ts": _n(m.get("ts")), "o": o, "h": h, "l": lo,
+                   "c": c, "close_reason": ""}]) or {}
+        st = str(r.get("state") or "")
+        if not st:
+            continue
+        if out and out[-1]["state"] == st:
+            # SAME STATE, LONGER. The step records when it began
+            # and how long it has held, not a new entry.
+            out[-1]["until"] = _n(m.get("ts"))
+            out[-1]["bars"] += 1
+            continue
+        out.append({"state": st, "word": str(r.get("word") or ""),
+                    "way": str(r.get("way") or ""),
+                    "ts": _n(m.get("ts")), "until": _n(m.get("ts")),
+                    "bars": 1})
+    return out
+
+
 def anchored(win: dict | None, tick: float = TICK,
              now: float | None = None) -> dict:
     """Where price is against the block's own opening price.
