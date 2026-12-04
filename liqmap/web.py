@@ -8793,6 +8793,26 @@ def create_app() -> FastAPI:
         except Exception:                               # noqa: BLE001
             return {}
 
+    # The three words the headline is allowed to say.
+    #
+    # Chris, pointing at it: "the only thing i want it to say is
+    # either up, down or nowhere based on the candle that is
+    # printing".
+    #
+    # THE PULLBACK STATES ARE KEPT, THEY ARE JUST NOT SAID HERE.
+    # `state` still carries `up_pullback` and `down_pullback`,
+    # because the verdict table turns them into TRUE PULLBACK and
+    # the step trail reads them out in full. Collapsing them in
+    # the reader itself would take those with it.
+    _HEAD_WORD = {"up": "UP", "up_pullback": "UP",
+                  "down": "DOWN", "down_pullback": "DOWN",
+                  "nowhere": "NOWHERE"}
+
+    def _head(out_: dict) -> dict:
+        """The reading, with the headline cut to three words."""
+        st = str(out_.get("state") or "")
+        return {**out_, "word": _HEAD_WORD.get(st, "")}
+
     def _chart_say(rt_, coin_: str) -> dict:
         """What the candle on the hybrid chart is doing.
 
@@ -8893,7 +8913,7 @@ def create_app() -> FastAPI:
                              # on the chart; this is the one being
                              # described.
                              "close_reason": ""}]
-                    out_ = _fsay.read(rows)
+                    out_ = _head(_fsay.read(rows))
                     return {**out_,
                             # WHAT IT ACTUALLY READ. When this said
                             # GOING NOWHERE there was no way to tell
@@ -8963,7 +8983,7 @@ def create_app() -> FastAPI:
                     # ONLY THE LIVE BAR IS READ, so only the live
                     # bar is fetched.
                     rows = bld.rows(limit=2, include_live=True)
-            out_ = _fsay.read(rows)
+            out_ = _head(_fsay.read(rows))
             # TWO READERS, SIDE BY SIDE. Chris: "lets add
             # another tick dropdown on side of the one thats
             # there". Each has its own guard, so neither can
@@ -21950,14 +21970,14 @@ function paintChartSay(d) {
       + Number(A.open).toFixed(2) + '</span>'
       + '</div>'
     : '';
+  /* THE WORD AND NOTHING ELSE. Chris: "the only thing i want it
+     to say is either up, down or nowhere based on the candle that
+     is printing" -- so no pullback wording, no dimming, and no
+     ticks-off-the-high beside it. The detail is still in the step
+     trail and the verdict for anyone who wants it; the headline
+     is three words. */
   el.innerHTML =
-      '<b class="' + cls + '"' + (back ? ' style="opacity:.75"' : '')
-    + '>' + esc(c.word) + '</b>'
-    + (back && Number(c.off || 0)
-        ? ' <span class="thin">' + Number(c.off).toFixed(0)
-          + ' ticks off its ' + (c.way === 'up' ? 'high' : 'low')
-          + '</span>'
-        : '')
+      '<b class="' + cls + '">' + esc(c.word) + '</b>'
     + lower
     + stepLine
     + anchorLine;

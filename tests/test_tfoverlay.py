@@ -2711,3 +2711,160 @@ class TestAnEmptyWindowSaysWhy:
         cs = T()._read(client)
         assert not cs.get("why"), cs
         assert cs.get("word"), cs
+
+
+class TestTheHeadlineIsThreeWords:
+    """Chris, pointing at the corner that reads whatever pair is
+    charted: "the only thing i want it to say is either up, down
+    or nowhere based on the candle that is printing"."""
+
+    @staticmethod
+    def _tape(monkeypatch):
+        from tests.test_tfoverlay import TestTheStripFollowsTheChart as S
+        return S._tape(monkeypatch)
+
+    def _word(self, client, interval="5000x2000"):
+        H = {"Authorization": "Bearer t0ken"}
+        client.get("/api/chart",
+                   params={"coin": "ES", "interval": interval,
+                           "bars": 200}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        return (d.get("journal") or {}).get("chartsay") or {}
+
+    def test_on_a_pair_it_is_one_of_three(self, client, monkeypatch):
+        self._tape(monkeypatch)
+        cs = self._word(client)
+        assert cs["word"] in ("UP", "DOWN", "NOWHERE", ""), cs
+
+    def test_on_a_timeframe_it_is_one_of_three(self, client,
+                                               monkeypatch):
+        self._tape(monkeypatch)
+        cs = self._word(client, "15m")
+        assert cs["word"] in ("UP", "DOWN", "NOWHERE", ""), cs
+
+    def test_a_pullback_still_says_its_direction(self, client,
+                                                 monkeypatch):
+        """THE STATE IS KEPT, IT IS JUST NOT SAID HERE. A pullback
+        off a high is still an up candle and the headline says UP
+        -- it does not go quiet and it does not say NOWHERE."""
+        from liqmap.fusedbar import FusedBars
+        from tests.test_cme_panels import _cme
+        from tests.test_tfoverlay import TestTheVerdictAndTheSentenceReadOneBar as V
+
+        rt, tape = _cme(monkeypatch)
+        V._pullback_bar(rt, tape)
+        H = {"Authorization": "Bearer t0ken"}
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        assert cs["state"] == "up_pullback", cs
+        assert cs["word"] == "UP", cs
+        assert FusedBars is not None
+
+    def test_the_pullback_states_survive_for_everything_else(self):
+        """Collapsing them in the reader would take the verdict's
+        TRUE PULLBACK and the step trail with it. Only the
+        headline word is cut."""
+        from liqmap import fusedsay
+
+        r = fusedsay.read([{"ts": 0.0, "o": 100.0, "h": 101.5,
+                            "l": 100.0, "c": 100.75,
+                            "close_reason": ""}])
+        assert r["state"] == "up_pullback", r
+        assert r["word"] == "UP, PULLING BACK", r
+        assert ("up_pullback", "down") in tf.VERDICTS
+
+    def test_the_trail_still_reads_them_in_full(self, page_js):
+        """The headline is three words; the trail is not."""
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", {"journal": {"chartsay": {
+            "word": "UP", "way": "up", "state": "up_pullback",
+            "off": 6.0, "building": True, "say": "x", "bar_ts": 5.0,
+            "lower": {}, "lower2": {}, "pair": {},
+            "anchor": {"on": False}, "strip": {},
+            "steps": [{"state": "up", "word": "GOING UP", "way": "up",
+                       "ts": 0.0, "until": 0.0, "bars": 1},
+                      {"state": "up_pullback",
+                       "word": "UP, PULLING BACK", "way": "up",
+                       "ts": 60.0, "until": 60.0, "bars": 1}]}}})
+        head = out.split("</b>")[0]
+        assert ">UP" in head and "PULLING" not in head, head
+        # ...and the trail below it keeps the full wording.
+        assert "UP, PULLING BACK" in out, out
+
+
+class TestTheHeadlineNamesTheRightDirection:
+    """`word in ("UP", "DOWN", "NOWHERE")` passes just as happily
+    when the two are swapped. The direction has to be pinned to a
+    candle that is unmistakably going one way."""
+
+    @staticmethod
+    def _bar(tape, up: bool, pullback: bool):
+        """A live fused bar going one way, optionally off its
+        extreme. Targets high enough that it never closes."""
+        from liqmap.fusedbar import FusedBars
+
+        b = FusedBars(tick_target=10_000_000, ofi_target=10_000_000)
+        t, px = 0.0, 6800.0
+        step = 0.1 if up else -0.1
+        for _ in range(250):
+            t += 0.1
+            px += step
+            b.on_book(t, int(px * 1e9), 100,
+                      int(px * 1e9) + 250_000_000, 100)
+            b.on_trade(t, px, 2.0, "B")
+        if pullback:
+            # DEEP ENOUGH TO LEAVE THE EDGE BAND. The reader calls
+            # a close within a quarter of the range of the extreme
+            # "at" it, so a shallow retrace is still GOING DOWN --
+            # correctly. Thirty prints was inside that band and the
+            # fixture proved nothing about pullbacks.
+            for _ in range(90):
+                t += 0.1
+                px -= step
+                b.on_book(t, int(px * 1e9), 100,
+                          int(px * 1e9) + 250_000_000, 100)
+                b.on_trade(t, px, 2.0, "A")
+        tape.fusedbars = {(5_000, 2_000): b}
+        return b
+
+    def _word(self, client, monkeypatch, up, pullback):
+        from tests.test_cme_panels import _cme
+
+        rt, tape = _cme(monkeypatch)
+        self._bar(tape, up, pullback)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers={"Authorization": "Bearer t0ken"}).json()
+        return (d.get("journal") or {}).get("chartsay") or {}
+
+    def test_a_rising_candle_says_up(self, client, monkeypatch):
+        cs = self._word(client, monkeypatch, up=True, pullback=False)
+        assert cs["state"] == "up", cs
+        assert cs["word"] == "UP", cs
+        assert cs["way"] == "up", cs
+
+    def test_a_falling_candle_says_down(self, client, monkeypatch):
+        cs = self._word(client, monkeypatch, up=False, pullback=False)
+        assert cs["state"] == "down", cs
+        assert cs["word"] == "DOWN", cs
+        assert cs["way"] == "down", cs
+
+    def test_a_falling_candle_off_its_low_still_says_down(
+            self, client, monkeypatch):
+        cs = self._word(client, monkeypatch, up=False, pullback=True)
+        assert cs["state"] == "down_pullback", cs
+        assert cs["word"] == "DOWN", cs
+
+    def test_a_rising_candle_off_its_high_still_says_up(
+            self, client, monkeypatch):
+        cs = self._word(client, monkeypatch, up=True, pullback=True)
+        assert cs["state"] == "up_pullback", cs
+        assert cs["word"] == "UP", cs

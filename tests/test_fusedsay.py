@@ -324,28 +324,37 @@ class TestItReachesThePanel:
         assert 'class="long"' in out
 
     def test_a_pullback_keeps_its_direction_colour(self, page_js):
-        """A PULLBACK OFF A HIGH IS STILL AN UP CANDLE. Painting
-        it neutral loses the one thing the word is about."""
+        """A PULLBACK OFF A HIGH IS STILL AN UP CANDLE, and the
+        headline now says plain UP -- so the colour is the only
+        thing carrying the direction and it has to be right."""
         from tests.test_stack_strip import run_js
         out = run_js(page_js, "chartSay",
-                     {"chartsay": {"word": "UP, PULLING BACK",
+                     {"chartsay": {"word": "UP",
                                    "way": "up", "state": "up_pullback",
                                    "off": 6.0, "say": "up but pulling back",
                                    "building": True}})
-        assert "UP, PULLING BACK" in out
+        assert ">UP<" in out, out
         assert 'class="long"' in out
-        assert "6 ticks off its high" in out
+        assert "PULLING BACK" not in out, out
+        assert "opacity" not in out.split("</b>")[0], out
 
-    def test_a_down_pullback_says_off_its_low(self, page_js):
+    def test_the_headline_says_the_word_and_nothing_else(self, page_js):
+        """Chris: "the only thing i want it to say is either up,
+        down or nowhere based on the candle that is printing".
+
+        SO THE TICKS-OFF-THE-EXTREME GO. They were useful and he
+        does not want them there; the step trail and the verdict
+        still carry the detail for anyone who wants it.
+        """
         from tests.test_stack_strip import run_js
         out = run_js(page_js, "chartSay",
-                     {"chartsay": {"word": "DOWN, PULLING BACK",
+                     {"chartsay": {"word": "DOWN",
                                    "way": "down",
                                    "state": "down_pullback", "off": 9.0,
                                    "say": "down but pulling back",
                                    "building": True}})
         assert 'class="short"' in out
-        assert "9 ticks off its low" in out
+        assert "ticks off its" not in out, out
 
     def test_between_bars_says_so(self, page_js):
         from tests.test_stack_strip import run_js
