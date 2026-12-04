@@ -8808,10 +8808,69 @@ def create_app() -> FastAPI:
                   "down": "DOWN", "down_pullback": "DOWN",
                   "nowhere": "NOWHERE"}
 
-    def _head(out_: dict) -> dict:
-        """The reading, with the headline cut to three words."""
+    def _head(rt_, coin_: str, out_: dict, src: dict | None = None) -> dict:
+        """The reading, with the headline cut to three words.
+
+        THE THREE WORDS COME OFF THE FLOW, NOT OFF THE SHAPE.
+
+        Chris: "tick charts and our tick with ofi chart are to
+        wicky and you definitely cant tell a candles true
+        direction well until after that happens".
+
+        `fusedsay` reads open, high, low and close and nothing
+        else, and on a count bar the open and the close are the
+        two most arbitrary numbers there are -- the open is
+        wherever the last bar quit, the close is wherever print
+        5,000 landed. The bar was already being COLOURED by flow
+        (`FusedBar.direction` is the OFI sign, his rule) and READ
+        by shape, and shape is the half a wick moves.
+
+        So the word is `flowword`'s now: the book and the tape,
+        no price anywhere in it. `state` is untouched and still
+        the geometry reader's, because the verdict table and the
+        step trail are about where price is in the bar, which is
+        a question about shape and is the right one for them.
+
+        THE WAY FOLLOWS THE WORD. The headline is painted from
+        `way`; leaving it on the geometry would paint UP in red
+        the first time the two disagreed, which is the only thing
+        this whole change is about.
+
+        THE BOOK'S HOLD IS CARRIED ACROSS POLLS. `ofi_side` keeps
+        a side until the accumulator clears the band on the other
+        side, and it needs the last call to do that. Handed ""
+        every second, it would have no hysteresis at all and the
+        word would chatter -- "these goes flat when there is
+        actual movement" -- so the last call is kept per bar and
+        dropped when the bar does.
+        """
+        from . import flowword as _flow
+
         st = str(out_.get("state") or "")
-        return {**out_, "word": _HEAD_WORD.get(st, "")}
+        if not st:
+            # NO CANDLE IS NOT A READING. The reader says "no
+            # candle open" or "nothing has printed on it yet",
+            # and the painter shows that sentence; a NOWHERE here
+            # would overwrite it with a reading of nothing.
+            return {**out_, "word": ""}
+        if not isinstance(src, dict):
+            return {**out_, "word": _HEAD_WORD.get(st, ""),
+                    "flow": {"why": "this bar carries no flow"}}
+
+        ts_ = float(out_.get("bar_ts") or 0.0)
+        mem = getattr(rt_, "_flow_prev", None)
+        if mem is None:
+            mem = {}
+            try:
+                rt_._flow_prev = mem
+            except Exception:                           # noqa: BLE001
+                pass
+        key = str(coin_)
+        was_ts, was = mem.get(key, (0.0, ""))
+        f_ = _flow.read(src, prev=(was if was_ts == ts_ else ""))
+        mem[key] = (ts_, str(f_.get("book") or ""))
+        return {**out_, "word": f_["word"], "way": f_["way"],
+                "flow": f_}
 
     def _chart_say(rt_, coin_: str) -> dict:
         """What the candle on the hybrid chart is doing.
@@ -8913,7 +8972,13 @@ def create_app() -> FastAPI:
                              # on the chart; this is the one being
                              # described.
                              "close_reason": ""}]
-                    out_ = _head(_fsay.read(rows))
+                    # THE FLOW IS THE WINDOW'S OWN. `ofi` is the
+                    # book accumulator for this block and
+                    # `buy`/`sell` the tape that traded in it --
+                    # both reset with the candle, so they are
+                    # anchored to its open with nothing to
+                    # subtract here.
+                    out_ = _head(rt_, coin_, _fsay.read(rows), w_)
                     return {**out_,
                             # WHAT IT ACTUALLY READ. When this said
                             # GOING NOWHERE there was no way to tell
@@ -8983,7 +9048,12 @@ def create_app() -> FastAPI:
                     # ONLY THE LIVE BAR IS READ, so only the live
                     # bar is fetched.
                     rows = bld.rows(limit=2, include_live=True)
-            out_ = _head(_fsay.read(rows))
+            # THE SAME ROW THE READER READ. `live_row` is
+            # `fusedsay`'s own pick of the bar in progress, so the
+            # candle the sentence describes and the candle the
+            # headline is counted from cannot come apart.
+            out_ = _head(rt_, coin_, _fsay.read(rows),
+                         _fsay.live_row(rows))
             # TWO READERS, SIDE BY SIDE. Chris: "lets add
             # another tick dropdown on side of the one thats
             # there". Each has its own guard, so neither can
