@@ -1363,12 +1363,29 @@ def _snap_ofi_bar(n: int | float) -> int:
 
 
 def _snap_tick_bar(n: int | float) -> int:
-    """One of the tick chart's own sizes, in prints."""
+    """One of the tick chart's own sizes, or a timeframe.
+
+    A TIMEFRAME IS STORED NEGATIVE, in seconds -- the same trick
+    the tick window uses a few lines up, and for the same reason:
+    one column, two kinds of thing, and no way to confuse them.
+    -900 is the 15-minute candle, 1000 is the 1,000-print bar, and
+    there is no number that could be either.
+
+    Chris: "what im asking for is for the reader to read the 15
+    minute like it reads a tick chart" -- so the control that
+    picks what a reader reads has to be able to name one.
+    """
     from .tickbar import PER_BAR_CHOICES
     try:
         want = int(n)
     except (TypeError, ValueError):
         return 1000
+    if want < 0:
+        # IT STAYS NEGATIVE. Flipping the sign here would store a
+        # 15-minute selection as 900, which is not a tick size the
+        # chart offers and not a timeframe any more either -- the
+        # sign IS the kind.
+        return want if -want in TF_SECONDS else 1000
     return want if want in PER_BAR_CHOICES else 1000
 
 

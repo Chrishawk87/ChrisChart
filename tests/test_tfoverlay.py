@@ -2088,3 +2088,235 @@ class TestTheStripReachesTheScreen:
             {"on": False, "kind": "time", "label": "1h",
              "why": "no window is kept for that interval"}))
         assert "no window is kept" in out, out
+
+
+class TestTheChartCanBeATimeCandle:
+    """THE BUG THIS CLASS EXISTS FOR.
+
+    Chris: "the reader is still just reading the pairs and not
+    just the 15 minute candle from the chart itself".
+
+    The chart's candle selector offered tick sizes and fused pairs
+    and NOTHING ELSE -- he could not put the chart on a timeframe
+    at all. Every reader that follows the chart was following
+    faithfully; there was never anything but a pair to follow. The
+    route had served time bars the whole time and nothing could
+    ask it for one.
+    """
+
+    TIMES = ["1m", "5m", "15m"]
+
+    def test_the_selector_offers_them(self, client):
+        import re
+
+        page = client.get("/", headers={"Authorization": "Bearer t0ken"}).text
+        i = page.index('id="sInt"')
+        seg = page[i:page.index("</select>", i)]
+        vals = [m.group(1) for m in
+                re.finditer(r'<option value="([^"]+)"', seg)]
+        for t in self.TIMES:
+            assert t in vals, (t, vals)
+        # AND THE COUNT SERIES ARE STILL THERE.
+        assert "5000x2000" in vals and "1000t" in vals, vals
+
+    @staticmethod
+    def _tape(monkeypatch):
+        from tests.test_tfoverlay import TestTheStripFollowsTheChart as S
+        return S._tape(monkeypatch)
+
+    def _read(self, client, interval):
+        H = {"Authorization": "Bearer t0ken"}
+        r = client.get("/api/chart",
+                       params={"coin": "ES", "interval": interval,
+                               "bars": 200}, headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        return r.json(), (d.get("journal") or {}).get("chartsay") or {}
+
+    def test_the_reader_reads_the_time_candle(self, client, monkeypatch):
+        """THE SAME WORDS. `fusedsay` wants an open, a high, a low
+        and a close -- it does not care what closed the bar -- so
+        GOING UP means the same thing on a 15-minute candle as on
+        a fused one."""
+        _rt, tape = self._tape(monkeypatch)
+        _ch, cs = self._read(client, "15m")
+        cur = tape.clockwins[900.0].current
+        assert cs.get("state") in ("up", "down", "up_pullback",
+                                   "down_pullback", "nowhere"), cs
+        assert cs.get("word"), cs
+        # IT IS THAT CANDLE, not a pair that happens to agree.
+        assert cs.get("bar_ts") == float(cur.start_ts), (cs, cur.start_ts)
+
+    def test_it_follows_the_period_selected(self, client, monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        for iv, per in (("5m", 300.0), ("15m", 900.0)):
+            _ch, cs = self._read(client, iv)
+            cur = tape.clockwins[per].current
+            assert cs["bar_ts"] == float(cur.start_ts), (iv, cs)
+
+    def test_a_pair_still_reads_the_pair(self, client, monkeypatch):
+        """The time path must not capture the count charts."""
+        _rt, tape = self._tape(monkeypatch)
+        _ch, cs = self._read(client, "5000x2000")
+        win = tape.clockwins[900.0].current
+        assert cs.get("word"), cs
+        assert cs["bar_ts"] != float(win.start_ts), cs
+
+    def test_no_verdict_against_itself_on_a_time_chart(self, client,
+                                                       monkeypatch):
+        """The pair cell compares the charted bar with the time
+        candle. On a time chart they are one object, and the
+        answer would be REAL UP every time it was not flat."""
+        self._tape(monkeypatch)
+        _ch, cs = self._read(client, "15m")
+        assert (cs.get("pair") or {}).get("on") is False, cs
+        assert "timeframe" in str((cs.get("pair") or {}).get("why")), cs
+
+    def test_no_overlay_drawn_on_a_time_chart(self, client, monkeypatch):
+        """Nothing to lay a time candle over when the chart IS
+        time candles.
+
+        It falls out of the route rather than being guarded for:
+        the overlay is built in the count branches and the time
+        branch never reaches them. The claim is worth keeping --
+        it is what stops a box being drawn round every candle --
+        but there is no `if` to point at, so this pins the
+        behaviour instead.
+        """
+        self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900",
+                    headers=H)
+        ch, _cs = self._read(client, "15m")
+        assert ch.get("tf_overlay") is None, ch.get("tf_overlay")
+        # AND IT IS STILL DRAWN ON A COUNT CHART.
+        ch2, _ = self._read(client, "5000x2000")
+        assert (ch2.get("tf_overlay") or {}).get("buckets"), ch2
+
+    def test_the_strip_follows_it_too(self, client, monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        _ch, cs = self._read(client, "15m")
+        s = cs.get("strip") or {}
+        assert s.get("kind") == "time" and s.get("label") == "15m", s
+        assert s["delta"] == float(tape.clockwins[900.0].current.net_cvd)
+
+    def test_the_block_reading_still_works_on_a_time_chart(self, client,
+                                                           monkeypatch):
+        """The anchor is about the block, not about which chart is
+        up, so selecting the timeframe must not switch it off."""
+        self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&tf_overlay_s=900"
+                    "&tf_anchor=true", headers=H)
+        _ch, cs = self._read(client, "15m")
+        a = cs.get("anchor") or {}
+        assert a.get("on") is True, cs
+        assert a.get("left") is not None, a
+
+
+class TestAReaderCanBeATimeframe:
+    """Chris, pointing at the `500T UP` / `1,000T UP` cells: "what
+    im asking for is for the reader to read the 15 minute like it
+    reads a tick chart" -- and, before that, "if you load
+    everything into a drop down i can select itll know which one i
+    want it to read".
+
+    Same cell, same two words, same place on the line. The only
+    difference is which candle is asked.
+    """
+
+    @staticmethod
+    def _tape(monkeypatch):
+        from tests.test_tfoverlay import TestTheStripFollowsTheChart as S
+        return S._tape(monkeypatch)
+
+    def _cells(self, client, a, b=2000):
+        H = {"Authorization": "Bearer t0ken"}
+        client.post(f"/api/journal/settings?coin=ES&say_tick_bar={a}"
+                    f"&say_tick_bar_2={b}", headers=H)
+        d = client.get("/api/read",
+                       params={"coin": "ES", "interval": "15m",
+                               "timeframes": "15m,5m,1m"},
+                       headers=H).json()
+        cs = (d.get("journal") or {}).get("chartsay") or {}
+        return cs.get("lower") or {}, cs.get("lower2") or {}
+
+    def test_a_tick_size_still_reads_a_tick_chart(self, client,
+                                                  monkeypatch):
+        self._tape(monkeypatch)
+        low, _ = self._cells(client, 1000)
+        assert low["per_bar"] == 1000 and low["tf"] is False, low
+        assert low["label"] == "1,000T", low
+
+    def test_a_timeframe_reads_the_time_candle(self, client,
+                                               monkeypatch):
+        _rt, tape = self._tape(monkeypatch)
+        low, _ = self._cells(client, -900)
+        assert low["tf"] is True, low
+        assert low["label"] == "15m", low
+        assert low["dir"] == tape.clockwins[900.0].current.last_dir, low
+
+    def test_each_period_is_its_own(self, client, monkeypatch):
+        self._tape(monkeypatch)
+        for secs, want in ((-60, "1m"), (-300, "5m"), (-900, "15m")):
+            low, _ = self._cells(client, secs)
+            assert low["label"] == want, (secs, low)
+
+    def test_the_two_readers_are_independent(self, client, monkeypatch):
+        """One on a tick chart and one on a timeframe, side by
+        side -- which is the pairing he asked for."""
+        self._tape(monkeypatch)
+        low, low2 = self._cells(client, 1000, -900)
+        assert low["label"] == "1,000T" and low["tf"] is False, low
+        assert low2["label"] == "15m" and low2["tf"] is True, low2
+
+    def test_the_setting_survives_the_round_trip(self, client,
+                                                 monkeypatch):
+        rt, _tape = self._tape(monkeypatch)
+        H = {"Authorization": "Bearer t0ken"}
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=-900",
+                    headers=H)
+        assert int(rt.journal.settings("ES").say_tick_bar) == -900
+
+    def test_a_period_with_no_window_falls_back(self, client,
+                                                monkeypatch):
+        """A selection the engine keeps no window for must not be
+        stored -- it would read the nearest and say nothing about
+        having done so."""
+        rt, _tape = self._tape(monkeypatch)
+        client.post("/api/journal/settings?coin=ES&say_tick_bar=-7",
+                    headers={"Authorization": "Bearer t0ken"})
+        assert int(rt.journal.settings("ES").say_tick_bar) == 1000
+
+    def test_both_dropdowns_offer_the_timeframes(self, client):
+        import re
+
+        page = client.get("/", headers={"Authorization": "Bearer t0ken"}).text
+        for sel in ('jnlSayTick"', 'jnlSayTick2"'):
+            i = page.index(f'<select id="{sel}')
+            seg = page[i:page.index("</select>", i)]
+            vals = {m.group(1) for m in
+                    re.finditer(r'<option value="(-?\d+)"', seg)}
+            for t in ("-60", "-300", "-900"):
+                assert t in vals, (sel, t, sorted(vals))
+            # AND THE TICK SIZES ARE STILL THERE.
+            assert "1000" in vals and "5000" in vals, sorted(vals)
+
+    def test_the_cell_is_drawn_with_the_period_name(self, page_js):
+        from tests.test_stack_strip import run_js
+
+        out = run_js(page_js, "chartSay", {"journal": {"chartsay": {
+            "word": "GOING UP", "way": "up", "state": "up", "off": 0.0,
+            "building": True, "say": "x", "bar_ts": 5.0,
+            "lower": {"per_bar": 1000, "label": "1,000T", "tf": False,
+                      "dir": "up"},
+            "lower2": {"per_bar": -900, "label": "15m", "tf": True,
+                       "dir": "down"},
+            "pair": {}, "anchor": {"on": False}, "strip": {}}}})
+        assert "1,000T" in out, out
+        assert "15m" in out, out
+        assert 'class="short">DOWN' in out, out
+        # NOT "-900T" -- the label is what names it.
+        assert "-900" not in out, out

@@ -8434,13 +8434,40 @@ def create_app() -> FastAPI:
         not retune it.
         """
         tb = int(getattr(s_, attr, default) or default)
+        # ---- A TIMEFRAME, READ LIKE A TICK CHART ------------------
+        #
+        # Chris: "what im asking for is for the reader to read the
+        # 15 minute like it reads a tick chart".
+        #
+        # A NEGATIVE SIZE IS SECONDS. Same cell, same two words,
+        # same place on the line -- the only difference is which
+        # candle is being asked, which is the whole point of the
+        # control. The window's traded close against its traded
+        # open, because that is what green and red mean on a time
+        # candle.
+        if tb < 0:
+            secs = -tb
+            try:
+                w = _say_window(rt_, secs) or {}
+                from . import tfoverlay as _tfo
+
+                return {"per_bar": tb, "label": _tfo.label(secs),
+                        "tf": True,
+                        "dir": str(w.get("dir") or ""),
+                        "prints": int(w.get("trades") or 0)}
+            except Exception as exc:                    # noqa: BLE001
+                return {"per_bar": tb, "label": "", "tf": True,
+                        "dir": "", "prints": 0,
+                        "why": f"{type(exc).__name__}: {exc}"}
         try:
             # `_tick_now` snaps an unknown size to the nearest it
             # has, and `paint` is the tick candle's own colour --
             # the same number the inner fused row mirrors, so the
             # two cannot disagree about one bar.
             t = _tick_now(rt_, per_bar=tb) or {}
-            return {"per_bar": int(t.get("per_bar") or tb),
+            n_ = int(t.get("per_bar") or tb)
+            return {"per_bar": n_, "tf": False,
+                    "label": f"{n_:,}T",
                     "dir": str(t.get("paint") or ""),
                     "prints": int(t.get("prints") or 0)}
         except Exception as exc:                        # noqa: BLE001
@@ -8664,6 +8691,17 @@ def create_app() -> FastAPI:
         except Exception as exc:                        # noqa: BLE001
             return {**off, "why": f"{type(exc).__name__}: {exc}"}
 
+    def _tfo_anchor(rt_, s_, win: dict) -> dict:
+        """The block reading, if he has it switched on."""
+        if not bool(getattr(s_, "tf_anchor", False)) or not win:
+            return {}
+        try:
+            from . import tfoverlay as _tfo
+
+            return _tfo.anchored(win, now=time.time())
+        except Exception:                               # noqa: BLE001
+            return {}
+
     def _chart_say(rt_, coin_: str) -> dict:
         """What the candle on the hybrid chart is doing.
 
@@ -8708,6 +8746,46 @@ def create_app() -> FastAPI:
             bld = None
             lower = {}
             s_ = rt_.journal.settings(coin_)
+            # ---- THE CHART IS ON A TIME CANDLE ------------------
+            #
+            # Chris: "the reader is still just reading the pairs
+            # and not just the 15 minute candle from the chart
+            # itself".
+            #
+            # THE READER IS THE SAME ONE. `fusedsay.read` wants an
+            # open, a high, a low and a close -- it does not care
+            # what closed the bar -- so the 15-minute candle in
+            # progress is read by exactly the words the fused bar
+            # is, and GOING UP means the same thing on both.
+            sel_ = (getattr(rt_, "_chart_sel", None) or {}).get(str(coin_))
+            if sel_ and str(sel_.get("kind")) == "time":
+                secs_ = int(sel_.get("a") or 0)
+                w_ = _say_window(rt_, secs_) if secs_ > 0 else {}
+                if w_ and w_.get("c"):
+                    rows = [{"ts": float(w_.get("start_ts") or 0.0),
+                             "o": w_["o"], "h": w_["h"], "l": w_["l"],
+                             "c": w_["c"],
+                             # THE CANDLE IN PROGRESS, which is what
+                             # the reader reads. The closed ones are
+                             # on the chart; this is the one being
+                             # described.
+                             "close_reason": ""}]
+                    out_ = _fsay.read(rows)
+                    return {**out_,
+                            "lower": _say_lower(rt_, s_),
+                            "lower2": _say_lower(rt_, s_,
+                                                 "say_tick_bar_2", 2000),
+                            # NO VERDICT AGAINST ITSELF. The pair
+                            # cell compares the charted bar with the
+                            # time candle; on a time chart those are
+                            # one object and the answer would be
+                            # REAL UP every time it was not flat.
+                            "pair": {"on": False, "why": (
+                                "the chart is the timeframe")},
+                            "anchor": (
+                                _tfo_anchor(rt_, s_, w_)),
+                            "strip": _strip_read(rt_, coin_)}
+
             if books:
                 # THE PAIR THE CHART IS SHOWING, FIRST.
                 #
@@ -12971,6 +13049,17 @@ DASHBOARD = """<!doctype html>
           <option>1m</option><option>5m</option><option selected>15m</option>
           <option>30m</option><option>1h</option></optgroup>
           <optgroup label="by prints (ES tape only)">
+          <!-- THE TIME CANDLES, AND THEY WERE MISSING ENTIRELY.
+               Chris: "the reader is still just reading the pairs
+               and not just the 15 minute candle from the chart
+               itself". He could not put the chart on a timeframe
+               at all -- this selector only ever offered counts --
+               so every reader that follows the chart had nothing
+               but a pair to follow. The route has served time
+               bars all along; nothing could ask it for one. -->
+          <option value="1m">1 minute</option>
+          <option value="5m">5 minutes</option>
+          <option value="15m">15 minutes</option>
           <option value="250t">250 ticks</option>
           <option value="500t">500 ticks</option>
           <option value="1000t">1,000 ticks</option>
@@ -13275,6 +13364,15 @@ has to be running before the gate stops refusing.">spike
                margin:0 0 4px 10px">
         <select id="jnlSayTick" onchange="jnlSet()"
           style="margin:0 4px">
+          <!-- THE TIMEFRAMES, IN THE SAME DROPDOWN. Chris: "if
+               you load everything into a drop down i can select
+               itll know which one i want it to read", and "read
+               the 15 minute like it reads a tick chart". Stored
+               negative, which is how the column tells a timeframe
+               from a print count. -->
+          <option value="-60">1m</option>
+          <option value="-300">5m</option>
+          <option value="-900">15m</option>
           <option value="233">233T</option>
           <option value="250">250T</option>
           <option value="500">500T</option>
@@ -13302,6 +13400,15 @@ has to be running before the gate stops refusing.">spike
                margin:0 0 4px 4px">
         <select id="jnlSayTick2" onchange="jnlSet()"
           style="margin:0 4px">
+          <!-- THE TIMEFRAMES, IN THE SAME DROPDOWN. Chris: "if
+               you load everything into a drop down i can select
+               itll know which one i want it to read", and "read
+               the 15 minute like it reads a tick chart". Stored
+               negative, which is how the column tells a timeframe
+               from a print count. -->
+          <option value="-60">1m</option>
+          <option value="-300">5m</option>
+          <option value="-900">15m</option>
           <option value="233">233T</option>
           <option value="250">250T</option>
           <option value="500">500T</option>
@@ -21538,8 +21645,13 @@ function paintChartSay(d) {
     const lcls = L.dir === 'up' ? 'long' : L.dir === 'down' ? 'short' : '';
     return '<span style="display:inline-block;margin-left:14px;'
       + 'padding-left:14px;border-left:1px solid var(--line)">'
-      + '<span class="thin">' + Number(L.per_bar).toLocaleString()
-      + 'T</span> '
+      /* THE CELL NAMES WHAT IT READ. A tick size reads "1,000T"
+         and a timeframe reads "15m" -- the label comes from the
+         server so the two cannot be formatted differently here
+         and there. */
+      + '<span class="thin">'
+      + esc(L.label || (Number(L.per_bar).toLocaleString() + 'T'))
+      + '</span> '
       + (L.dir
           ? '<b class="' + lcls + '">' + esc(L.dir).toUpperCase() + '</b>'
           : '<b style="color:var(--dim)">&mdash;</b>')
